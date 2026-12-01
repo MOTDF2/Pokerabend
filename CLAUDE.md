@@ -15,10 +15,11 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `sw.js` | Service Worker (Offline-Cache) |
 | `manifest.json` | PWA-Manifest |
 | `icon-192.png`, `icon-512.png` | App-Icons |
+| `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.17 → nächste 1.18).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v18` → `pokerrunde-v19`).
+1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.18 → nächste 1.19).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v19` → `pokerrunde-v20`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -37,7 +38,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Gruppe: `{ id, name, memberIds, buyIn, sb, bb, chips: [{ color, name, hex, value, count }] }`
 - Abend: `{ id, groupId, start, end, status: 'open'|'closed', noTime?, location?, blinds: { sb, bb }, chips, players: [{ memberId, end, left?, joined? }], events, pauses: [{ from, to }] }`
 - Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`
-- Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden (`groupDefaults`, `normChips`).
+- Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden und beim Backup-Import (`groupDefaults`, `normChips`).
 
 ## Fachregeln
 - Nur Cash Game. Netto = Endbetrag − Summe Buy-ins. Kontrollsumme: Summe Endbeträge = Summe Buy-ins.
@@ -46,8 +47,10 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Knockout: Wer einen Gegner rauswirft, egal wer All-in ging. Nur mit erfasstem Gegner. Alte verlorene All-ins ohne `bust` zählen als Knockout, alte gewonnene ohne `oppBust` nicht.
 - Duelle (Nemesis, Lieblingsopfer, Direktduelle) zählen jedes All-in mit Gegner.
 - Glückspilz: beste All-in-Quote **über 50 %**; Pechvogel: schlechteste **unter 50 %**. Mindestens 2 All-ins pro Abend bzw. 5 in der Gruppenstatistik. Bei Gleichstand erhalten alle den Titel.
+- Titel des Abends: Haifisch (höchstes Netto), Comeback-König (höchstes Netto mit mind. 1 Rebuy), Bankautomat (meiste Rebuys), Kamikaze (meiste All-ins), Glückspilz, Pechvogel.
+- Titel der Gruppenstatistik: Haifisch (höchste Bilanz), Meiste Abende im Plus, Bankautomat (Rebuys/Abend), Kamikaze (All-ins/Abend), Glückspilz, Pechvogel, Knockout-König (meiste Knockouts), Mr. Konstant (kleinste Standardabweichung des Nettos, ab 3 Abenden). Titel erscheinen nur, wenn die Bedingung erfüllt ist; mit Stichtag gelten sie bis und mit Stichtag.
 - Pausen: Spielzeit steht still. Dauer, CHF/h, Zeit am Tisch und Zeit bis Rebuy ohne Pausen (`pausedMs`). Wiederöffnen eines Abends zählt die Zwischenzeit als Pause.
-- Nachgetragene Abende (`noTime`): keine Zeitwerte, fliessen nicht in Dauer/CHF/h der Statistik ein.
+- Nachgetragene Abende (`noTime`): keine Zeitwerte, fliessen nicht in Dauer/CHF/h der Statistik ein. Im CSV bleibt «Dauer h» leer.
 - Spieler können später dazustossen (`joined`) und früher gehen (`left` + Endbetrag).
 - Gruppenstatistik mit Stichtag («Statistik bis und mit»). Im PDF umfasst die Gruppenstatistik nur Abende bis und mit dem exportierten Abend.
 - PDF-Dateiname: `JJJJMMTT_Gruppenname.pdf` (Datum des Abends).
