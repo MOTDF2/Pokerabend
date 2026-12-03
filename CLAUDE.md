@@ -18,8 +18,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.18 → nächste 1.19).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v19` → `pokerrunde-v20`).
+1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.19 → nächste 1.20).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v20` → `pokerrunde-v21`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -51,7 +51,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Titel der Gruppenstatistik: Haifisch (höchste Bilanz), Meiste Abende im Plus, Bankautomat (Rebuys/Abend), Kamikaze (All-ins/Abend), Glückspilz, Pechvogel, Knockout-König (meiste Knockouts), Mr. Konstant (kleinste Standardabweichung des Nettos, ab 3 Abenden). Titel erscheinen nur, wenn die Bedingung erfüllt ist; mit Stichtag gelten sie bis und mit Stichtag.
 - Pausen: Spielzeit steht still. Dauer, CHF/h, Zeit am Tisch und Zeit bis Rebuy ohne Pausen (`pausedMs`). Wiederöffnen eines Abends zählt die Zwischenzeit als Pause.
 - Nachgetragene Abende (`noTime`): keine Zeitwerte, fliessen nicht in Dauer/CHF/h der Statistik ein. Im CSV bleibt «Dauer h» leer.
-- Spieler können später dazustossen (`joined`) und früher gehen (`left` + Endbetrag).
+- Spieler können später dazustossen (`joined`) und früher gehen (`left` + Endbetrag). Beim Dazustossen sind Gruppenmitglieder, alle übrigen aktiven Mitglieder (werden dabei in die Gruppe aufgenommen) oder ein neues Mitglied wählbar.
 - Gruppenstatistik mit Stichtag («Statistik bis und mit»). Im PDF umfasst die Gruppenstatistik nur Abende bis und mit dem exportierten Abend.
 - PDF-Dateiname: `JJJJMMTT_Gruppenname.pdf` (Datum des Abends).
 - Chips: nur die 5 Farben Blau, Rot, Weiss, Grün, Schwarz (`CHIP_COLORS`), jede höchstens einmal pro Gruppe, nach Wert sortiert. Standard: 0.10/0.20/0.50/1.00/2.00 CHF, 10/10/10/6/3 Stück = CHF 20.00. Ein neuer Abend speichert Blinds und Chips als Kopie.
