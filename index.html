@@ -155,7 +155,7 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '1.18';
+const APP_VERSION = '1.19';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -756,6 +756,7 @@ const HELP = {
   pause: 'Während der Pause steht die Spielzeit still. Dauer, CHF/h, Zeit am Tisch und Zeit bis Rebuy werden ohne Pausen gerechnet. Buy-ins und All-ins können trotzdem erfasst werden.',
   update: 'Neue Versionen erscheinen beim nächsten Öffnen der App. Nach einem Upload auf GitHub kann es einige Minuten dauern, bis GitHub die neue Version ausliefert. «Nach Update suchen» prüft sofort und lädt die neue Version. Die Daten bleiben dabei erhalten.',
   chips: 'Startchips pro Spieler: Farbe (Chip antippen), Wert und Anzahl. Es gibt 5 Farben, jede kann nur einmal vergeben werden. Die Summe pro Spieler sollte dem Buy-in entsprechen. Ändert sich ein Wert, werden die Chips nach Wert sortiert. Ein neuer Abend übernimmt die aktuelle Einstellung, spätere Änderungen betreffen ihn nicht.',
+  joinOther: 'Mitglieder, die noch nicht in dieser Gruppe sind. Wer ausgewählt wird, wird beim Hinzufügen automatisch auch in die Gruppe aufgenommen.',
   ties: 'Bei Gleichstand erhalten alle Betroffenen den Titel. Ein Titel erscheint nur, wenn die Bedingung erfüllt ist.'
 };
 const ib = k => `<button class="ib" data-a="help" data-k="${k}" aria-label="Info">ⓘ</button>`;
@@ -1265,9 +1266,13 @@ const A = {
   },
   addPlayers() {
     const s = S(cur().id), g = G(s.groupId);
-    const ids = g.memberIds.filter(id => !isArch(id) && !s.players.some(p => p.memberId === id));
+    const free = D.members.filter(m => !m.archived && !s.players.some(p => p.memberId === m.id));
+    const ids = free.filter(m => g.memberIds.includes(m.id)).map(m => m.id);
+    const others = free.filter(m => !g.memberIds.includes(m.id)).map(m => m.id);
     M = { sel: new Set() };
-    modal(`<h2>Spieler stösst dazu</h2>${ids.length ? chipsHtml(ids, M.sel, 'chip') : '<div class="mu">Alle Gruppenmitglieder spielen bereits mit. Neue Mitglieder in der Gruppe unter «Mitglieder» hinzufügen.</div>'}
+    modal(`<h2>Spieler stösst dazu</h2>
+      <div class="lbl">Mitglieder der Gruppe</div>${ids.length ? chipsHtml(ids, M.sel, 'chip') : '<div class="mu">Alle Gruppenmitglieder spielen bereits mit.</div>'}
+      ${others.length ? `<div class="lbl">Weitere Mitglieder${ib('joinOther')}</div>${chipsHtml(others, M.sel, 'chip')}` : ''}
       <button class="btn block" data-a="addNewPlayer">+ Neues Mitglied anlegen</button>
       <label class="chk"><input type="checkbox" data-f="apBuy" checked> Ersten Buy-in (${chf(g.buyIn)}) buchen</label>
       <div class="mbtns"><button class="btn" data-a="modalClose">Abbrechen</button><button class="btn pri" data-a="addPlayersSave">Hinzufügen</button></div>`);
@@ -1276,7 +1281,8 @@ const A = {
     const s = S(cur().id), g = G(s.groupId);
     const buy = document.querySelector('[data-f=apBuy]').checked;
     const now = Date.now();
-    M.sel.forEach(id => { s.players.push({ memberId: id, end: null, left: null, joined: now }); if (buy) addBuy(s, id, g.buyIn, now); });
+    if (!M.sel.size) return toast('Bitte mindestens einen Spieler wählen.');
+    M.sel.forEach(id => { if (!g.memberIds.includes(id)) g.memberIds.push(id); s.players.push({ memberId: id, end: null, left: null, joined: now }); if (buy) addBuy(s, id, g.buyIn, now); });
     save(); closeModal(); render();
   },
   addNewPlayer() {
