@@ -6,7 +6,13 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Antworten, Texte in der App, Commit-Messages: Deutsch, Schweizer Schreibweise (ss statt ß), metrische Einheiten, Beträge in CHF.
 - Sachlich, direkt, strukturiert. Antworten in Stichpunkten, keine Floskeln.
 - Bei Unsicherheit nicht raten, sondern nachfragen. Logikfehler oder Widersprüche in einer Anforderung zuerst melden und Optionen zeigen, dann erst umsetzen.
-- Nach jeder Änderung eine kurze Zusammenfassung: was geändert wurde, wie getestet, was der Nutzer tun muss (PR übernehmen, in der App «Nach Update suchen»).
+- Nach jeder Änderung eine kurze Zusammenfassung: was geändert wurde, wie getestet, was der Nutzer tun muss (in der App «Nach Update suchen»).
+
+## Git-Ablauf (selbstständig)
+- Änderungen auf einem eigenen Branch committen, pushen, Pull Request gegen `main` erstellen und **selbst mergen**, sobald die Pflichtpunkte unten erfüllt sind. Der Nutzer muss nichts übernehmen; GitHub Pages veröffentlicht automatisch aus `main`.
+- Nicht mergen, wenn die Syntaxprüfung fehlschlägt, ein Test einen Fehler zeigt oder `main` einen Konflikt hat: dann den Stand melden und nachfragen.
+- Vor dem Branch den aktuellen Stand von `main` holen, damit keine Änderung überschrieben wird.
+- In der Zusammenfassung den Link zum Pull Request nennen.
 
 ## Dateien
 | Datei | Inhalt |
