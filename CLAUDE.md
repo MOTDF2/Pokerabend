@@ -18,8 +18,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.19 → nächste 1.20).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v20` → `pokerrunde-v21`).
+1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.20 → nächste 1.21).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v21` → `pokerrunde-v22`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
