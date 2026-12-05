@@ -136,6 +136,7 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 .cpick button:disabled{opacity:.35;cursor:default}
 .sub{color:var(--mu);font-size:13px;margin:-2px 2px 10px}
 .note{font-size:12px;color:var(--mu);margin:6px 2px}
+td.pl{color:var(--pri);font-weight:600}
 </style>
 </head>
 <body>
@@ -155,7 +156,7 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '1.19';
+const APP_VERSION = '1.20';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -331,7 +332,7 @@ function best(arr, f, dir) {
   return arr.filter((p, i) => vals[i] === m);
 }
 function titleData(icon, name, winners, val) {
-  return winners.length ? { icon, name, who: winners.map(p => mName(p.id)).join(', '), val: val(winners[0]) } : null;
+  return winners.length ? { icon, name, ids: winners.map(p => p.id), who: winners.map(p => mName(p.id)).join(', '), val: val(winners[0]) } : null;
 }
 function titleRow(icon, name, winners, val) {
   if (!winners.length) return '';
@@ -358,7 +359,10 @@ function nightTitles(st) {
 }
 
 function groupStats(g, until) {
-  const ss = D.sessions.filter(s => s.groupId === g.id && s.status === 'closed' && (until == null || s.start <= until)).sort((a, b) => a.start - b.start);
+  return statsOf(D.sessions.filter(s => s.groupId === g.id && s.status === 'closed' && (until == null || s.start <= until)));
+}
+function statsOf(list) {
+  const ss = list.slice().sort((a, b) => a.start - b.start);
   const P = {}, beats = {}, cum = {}, series = [];
   const get = id => P[id] || (P[id] = { id, nights: 0, nets: [], total: 0, buy: 0, rebuys: 0, allins: 0, allinWins: 0, hours: 0, timedNet: 0, ttr: [], ko: 0, wins: 0 });
   let durSum = 0, durN = 0, plSum = 0, potSum = 0;
@@ -509,15 +513,20 @@ const VIEWS = {
     return { title: 'Endbeträge', html: h };
   },
 
+  player(c) {
+    const m = D.members.find(x => x.id === c.id); if (!m) return null;
+    return { title: m.name, html: playerHtml(c), menu: true };
+  },
+
   members() {
     let h = `<button class="btn pri block big" data-a="newMember">+ Neues Mitglied</button>`;
     const act = D.members.filter(m => !m.archived).sort(byName), arc = D.members.filter(m => m.archived).sort(byName);
     const row = m => {
       const gs = D.groups.filter(g => g.memberIds.includes(m.id)).map(g => g.name);
-      return `<div class="li tap" data-a="memberMenu" data-id="${m.id}"><span class="grow"><b>${esc(m.name)}</b><div class="mu">${gs.length ? esc(gs.join(', ')) : 'keiner Gruppe zugeordnet'}</div></span><span class="chev">›</span></div>`;
+      return `<div class="li tap" data-a="openPlayer" data-id="${m.id}"><span class="grow"><b>${esc(m.name)}</b><div class="mu">${gs.length ? esc(gs.join(', ')) : 'keiner Gruppe zugeordnet'}</div></span><span class="chev">›</span></div>`;
     };
     if (!act.length) h += `<div class="empty">Noch keine Mitglieder.</div>`;
-    else h += `<div class="card list">${act.map(row).join('')}</div>`;
+    else h += `<div class="note">Antippen öffnet die Spielerkarte. Dort über ⋯ oben rechts bearbeiten.</div><div class="card list">${act.map(row).join('')}</div>`;
     if (arc.length) h += `<h3>Archiviert</h3><div class="card list">${arc.map(row).join('')}</div>`;
     return { title: 'Mitglieder', html: h };
   },
@@ -679,7 +688,8 @@ function resultHtml(s) {
     h += `<tr><td>${esc(mName(p.id))}</td><td>${p.rebuys}</td><td>${p.allins}</td><td>${p.allinWins}</td><td>${pct(p.allinWins, p.allins)}</td><td class="${cls(p.net)}">${p.net != null && p.hours > 0 ? sgn(Math.round(p.net / p.hours)) : '–'}</td><td>${p.ttr ? fDur(p.ttr) : '–'}</td></tr>`;
   });
   h += `</table></div>`;
-  h += `<button class="btn pri block big" data-a="exportPdf">📄 Als PDF exportieren</button>`;
+  h += `<button class="btn pri block big" data-a="shareImg">🖼️ Als Bild teilen (WhatsApp)</button>`;
+  h += `<button class="btn block" data-a="exportPdf">📄 Als PDF exportieren</button>`;
   h += `<button class="btn block" data-a="editEnds">Endbeträge bearbeiten</button><button class="btn block" data-a="reopen">Abend wieder öffnen</button>`;
   h += logHtml(s, true);
   return h;
@@ -701,14 +711,14 @@ function statsHtml(g, c) {
   const mx = Math.max(1, ...X.arr.map(q => Math.abs(q.total)));
   h += `<h3>Gesamtbilanz (CHF)</h3><div class="card">` + X.arr.map(q => {
     const w = Math.abs(q.total) / mx * 50;
-    return `<div class="bar"><span class="bn">${esc(mName(q.id))}</span><span class="bt"><span class="bz"></span><span class="bf ${cls(q.total)}" style="${q.total >= 0 ? 'left' : 'right'}:50%;width:${w.toFixed(1)}%"></span></span><span class="bv ${cls(q.total)}">${sgn(q.total)}</span></div>`;
+    return `<div class="bar tap" data-a="openPlayer" data-id="${q.id}" data-g="${g.id}"><span class="bn">${esc(mName(q.id))}</span><span class="bt"><span class="bz"></span><span class="bf ${cls(q.total)}" style="${q.total >= 0 ? 'left' : 'right'}:50%;width:${w.toFixed(1)}%"></span></span><span class="bv ${cls(q.total)}">${sgn(q.total)}</span></div>`;
   }).join('') + `</div>`;
 
   if (X.ss.length >= 2) h += `<h3>Verlauf kumuliert (CHF)</h3><div class="card">${lineChart(X)}</div>`;
 
-  h += `<h3>Rangliste${ib('rank')}</h3><div class="card tw"><table><tr><th>Spieler</th><th>Abende</th><th>Bilanz</th><th>Ø/Abend</th><th>Siegquote</th><th>ROI</th><th>CHF/h</th><th>Streuung</th><th>Max +</th><th>Max −</th><th>Serie</th><th>Rebuys/Abend</th><th>All-in %</th><th>Ø bis Rebuy</th></tr>`;
+  h += `<h3>Rangliste${ib('rank')}</h3><div class="note">Name antippen für die Spielerkarte.</div><div class="card tw"><table><tr><th>Spieler</th><th>Abende</th><th>Bilanz</th><th>Ø/Abend</th><th>Siegquote</th><th>ROI</th><th>CHF/h</th><th>Streuung</th><th>Max +</th><th>Max −</th><th>Serie</th><th>Rebuys/Abend</th><th>All-in %</th><th>Ø bis Rebuy</th></tr>`;
   X.arr.forEach(q => {
-    h += `<tr><td>${esc(mName(q.id))}</td><td>${q.nights}</td><td class="${cls(q.total)}"><b>${sgn(q.total)}</b></td><td class="${cls(q.avg)}">${sgn(Math.round(q.avg))}</td>
+    h += `<tr><td class="tap pl" data-a="openPlayer" data-id="${q.id}" data-g="${g.id}">${esc(mName(q.id))} ›</td><td>${q.nights}</td><td class="${cls(q.total)}"><b>${sgn(q.total)}</b></td><td class="${cls(q.avg)}">${sgn(Math.round(q.avg))}</td>
       <td>${pct(q.wins, q.nights)}</td><td>${q.roi == null ? '–' : pctS(q.roi)}</td><td class="${cls(q.perH)}">${q.perH == null ? '–' : sgn(Math.round(q.perH))}</td>
       <td>${q.sd == null ? '–' : NF.format(q.sd / 100)}</td><td class="pos">${q.max > 0 ? sgn(q.max) : '–'}</td><td class="neg">${q.min < 0 ? sgn(q.min) : '–'}</td>
       <td class="${q.streak ? (q.streak.sg > 0 ? 'pos' : 'neg') : ''}">${q.streak ? q.streak.n + '× ' + (q.streak.sg > 0 ? 'Plus' : 'Minus') : '–'}</td>
@@ -719,6 +729,8 @@ function statsHtml(g, c) {
   const A = X.arr;
   const t = groupTitlesData(X).map(x => `<div class="li"><span class="ico">${x.icon}</span><span class="grow"><b>${esc(x.name)}</b><div class="mu">${esc(x.who)}</div></span><span class="num">${x.val}</span></div>`).join('');
   if (t) h += `<h3>Titel (${c.until == null ? 'alle Abende' : 'bis ' + new Date(c.until).toLocaleDateString('de-CH')})<button class="ib" data-a="titleInfo" data-k="group" aria-label="Erklärung">ⓘ</button></h3><div class="card list">${t}</div>`;
+
+  h += recordsHtml(X);
 
   const hasDuels = Object.keys(X.beats).length > 0;
   if (hasDuels) {
@@ -757,6 +769,7 @@ const HELP = {
   update: 'Neue Versionen erscheinen beim nächsten Öffnen der App. Nach einem Upload auf GitHub kann es einige Minuten dauern, bis GitHub die neue Version ausliefert. «Nach Update suchen» prüft sofort und lädt die neue Version. Die Daten bleiben dabei erhalten.',
   chips: 'Startchips pro Spieler: Farbe (Chip antippen), Wert und Anzahl. Es gibt 5 Farben, jede kann nur einmal vergeben werden. Die Summe pro Spieler sollte dem Buy-in entsprechen. Ändert sich ein Wert, werden die Chips nach Wert sortiert. Ein neuer Abend übernimmt die aktuelle Einstellung, spätere Änderungen betreffen ihn nicht.',
   joinOther: 'Mitglieder, die noch nicht in dieser Gruppe sind. Wer ausgewählt wird, wird beim Hinzufügen automatisch auch in die Gruppe aufgenommen.',
+  records: 'Bestwerte einzelner Abende über alle Abende der Statistik (bzw. bis zum Stichtag). Serien zählen aufeinanderfolgende Abende eines Spielers mit Gewinn bzw. Verlust; Abende ohne Teilnahme unterbrechen die Serie nicht, ein Abend mit genau 0 schon. Serien erscheinen ab 2 Abenden. Bei Gleichstand werden alle genannt.',
   ties: 'Bei Gleichstand erhalten alle Betroffenen den Titel. Ein Titel erscheint nur, wenn die Bedingung erfüllt ist.'
 };
 const ib = k => `<button class="ib" data-a="help" data-k="${k}" aria-label="Info">ⓘ</button>`;
@@ -808,7 +821,214 @@ function duelData(X, q) {
   };
 }
 
-function lineChart(X) {
+/* ---------- Abschluss als Bild ---------- */
+function sessionImage(s) {
+  const g = G(s.groupId), st = sessStats(s);
+  const P = st.players.slice().sort((a, b) => (b.net ?? -1e15) - (a.net ?? -1e15));
+  const tx = settleTx(P.map(p => ({ id: p.id, net: p.net || 0 })));
+  const tt = nightTitlesData(st);
+  const W = 1080, PAD = 60, RH = 66, FONT = `system-ui,-apple-system,'Segoe UI',Roboto,sans-serif`;
+  const sec = n => n ? 90 + n * RH : 0;
+  const H = 250 + 150 + (st.diff !== 0 ? 70 : 0) + sec(P.length) + sec(tt.length) + sec(Math.max(1, tx.length)) + 100;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const c = cv.getContext('2d');
+  const C = { bg: '#f2f5f3', card: '#ffffff', tx: '#15221b', mu: '#5d6b63', bd: '#dde4df', hdr: '#14532d', pos: '#15803d', neg: '#b91c1c' };
+  const font = (sz, w) => { c.font = `${w || 400} ${sz}px ${FONT}`; };
+  const fit = (t, max) => { t = String(t); if (c.measureText(t).width <= max) return t; while (t.length > 1 && c.measureText(t + '…').width > max) t = t.slice(0, -1); return t + '…'; };
+  const txt = (t, x, y, o = {}) => { font(o.size || 30, o.w); c.fillStyle = o.color || C.tx; c.textAlign = o.align || 'left'; c.textBaseline = 'middle'; c.fillText(o.max ? fit(t, o.max) : t, x, y); };
+  const rr = (x, y, w, h, r, fill) => { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); c.fillStyle = fill; c.fill(); };
+  const nc = v => v > 0 ? C.pos : v < 0 ? C.neg : C.tx;
+  c.fillStyle = C.bg; c.fillRect(0, 0, W, H);
+  // Kopf
+  c.fillStyle = C.hdr; c.fillRect(0, 0, W, 220);
+  txt('♣  POKERABEND', PAD, 58, { size: 26, w: 700, color: '#bbf7d0' });
+  txt(new Date(s.start).toLocaleDateString('de-CH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), PAD, 112, { size: 48, w: 700, color: '#fff', max: W - 2 * PAD });
+  txt([g ? g.name : '', s.location ? '📍 ' + s.location : ''].filter(Boolean).join('  ·  '), PAD, 170, { size: 30, color: '#dcfce7', max: W - 2 * PAD });
+  // Kennzahlen
+  let y = 250;
+  const kv = [['Pot', chf(st.pot)], ['Spieler', String(st.players.length)]];
+  if (st.dur != null) kv.splice(1, 0, ['Dauer', fDur(st.dur)]);
+  const bw = (W - 2 * PAD - (kv.length - 1) * 20) / kv.length;
+  kv.forEach(([k, v], i) => {
+    const x = PAD + i * (bw + 20);
+    rr(x, y, bw, 120, 20, C.card);
+    txt(k, x + 26, y + 38, { size: 24, color: C.mu });
+    txt(v, x + 26, y + 82, { size: 36, w: 700, max: bw - 40 });
+  });
+  y += 150;
+  if (st.diff !== 0) { txt(`⚠ Kontrollsumme stimmt nicht (Differenz ${sgn(st.diff)})`, PAD, y + 20, { size: 26, color: C.neg, max: W - 2 * PAD }); y += 70; }
+  const section = (title, rows, draw) => {
+    if (!rows.length) return;
+    txt(title.toUpperCase(), PAD + 4, y + 30, { size: 24, w: 700, color: C.mu });
+    y += 60;
+    rr(PAD, y, W - 2 * PAD, rows.length * RH + 10, 20, C.card);
+    rows.forEach((r, i) => {
+      const cy = y + 5 + i * RH + RH / 2;
+      if (i) { c.fillStyle = C.bd; c.fillRect(PAD + 24, y + 5 + i * RH, W - 2 * PAD - 48, 2); }
+      draw(r, cy, i);
+    });
+    y += rows.length * RH + 30;
+  };
+  const medal = ['🥇', '🥈', '🥉'];
+  section('Resultat', P, (p, cy, i) => {
+    txt(p.net > 0 && i < 3 ? medal[i] : String(i + 1) + '.', PAD + 30, cy, { size: 30, color: C.mu });
+    txt(mName(p.id), PAD + 100, cy, { size: 32, w: 600, max: 520 });
+    txt(`${p.buys.length}× Buy-in`, W - PAD - 250, cy, { size: 24, color: C.mu, align: 'right' });
+    txt(p.net == null ? '–' : sgn(p.net), W - PAD - 28, cy, { size: 34, w: 700, color: nc(p.net), align: 'right' });
+  });
+  section('Titel des Abends', tt, (t, cy) => {
+    txt(t.icon, PAD + 30, cy, { size: 34 });
+    txt(t.name, PAD + 100, cy, { size: 30, w: 700, max: 330 });
+    txt(t.who, PAD + 440, cy, { size: 28, max: 330 });
+    txt(t.val, W - PAD - 28, cy, { size: 28, color: C.mu, align: 'right' });
+  });
+  section('Ausgleich', tx.length ? tx : [null], (t, cy) => {
+    if (!t) return txt('Kein Ausgleich nötig.', PAD + 30, cy, { size: 30, color: C.mu });
+    txt(`${mName(t.from)}  →  ${mName(t.to)}`, PAD + 30, cy, { size: 30, max: 680 });
+    txt(chf(t.v), W - PAD - 28, cy, { size: 32, w: 700, align: 'right' });
+  });
+  txt(`Pokerrunde · ${new Date().toLocaleDateString('de-CH')}`, W / 2, H - 50, { size: 22, color: C.mu, align: 'center' });
+  return cv;
+}
+
+/* ---------- Rekorde ---------- */
+function nightKo(s, st) {
+  const ko = {};
+  s.events.forEach(e => {
+    if (e.type !== 'allin' || !e.opp || !st.map[e.opp]) return;
+    if (!e.won && e.bust !== false) ko[e.opp] = (ko[e.opp] || 0) + 1;
+    if (e.won && e.oppBust) ko[e.memberId] = (ko[e.memberId] || 0) + 1;
+  });
+  return ko;
+}
+function streaks(ss) {
+  // längste Plus- und Minusserie je Spieler über die Abende, an denen er teilnahm
+  const run = {}, out = {};
+  ss.forEach(s => {
+    sessStats(s).players.forEach(p => {
+      const sg = Math.sign(p.net ?? 0), r = run[p.id] || (run[p.id] = { sg: 0, n: 0, from: 0 });
+      const o = out[p.id] || (out[p.id] = { plus: null, minus: null });
+      if (sg !== 0 && sg === r.sg) r.n++; else { r.sg = sg; r.n = sg ? 1 : 0; r.from = s.start; }
+      if (!r.sg) return;
+      const k = r.sg > 0 ? 'plus' : 'minus';
+      if (!o[k] || r.n > o[k].n) o[k] = { n: r.n, from: r.from, to: s.start };
+    });
+  });
+  return out;
+}
+function groupRecords(X) {
+  const R = [], dS = t => new Date(t).toLocaleDateString('de-CH');
+  const rec = (icon, name, cands, val, minV) => {
+    const c = cands.filter(x => x.v != null && (minV == null || x.v >= minV));
+    if (!c.length) return;
+    const m = Math.max(...c.map(x => x.v)), w = c.filter(x => x.v === m);
+    const by = new Map();
+    w.forEach(x => { const k = x.id || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(x.when); });
+    const dates = d => d.length > 2 ? `${d.slice(0, 2).join(', ')} +${d.length - 2}` : d.join(', ');
+    const parts = [...by].map(([k, d]) => k ? `${mName(k)} (${dates(d)})` : dates(d));
+    const who = parts.length > 3 ? `${parts.slice(0, 3).join(', ')} +${parts.length - 3} weitere` : parts.join(', ');
+    R.push({ icon, name, val: val(w[0]), who, ids: [...by.keys()].filter(Boolean) });
+  };
+  const nets = [], losses = [], rebuys = [], allins = [], kos = [], pots = [], durs = [];
+  X.ss.forEach(s => {
+    const st = sessStats(s), when = dS(s.start), ko = nightKo(s, st);
+    st.players.forEach(p => {
+      if (p.net != null) { nets.push({ id: p.id, v: p.net, when }); losses.push({ id: p.id, v: -p.net, when }); }
+      rebuys.push({ id: p.id, v: p.rebuys, when }); allins.push({ id: p.id, v: p.allins, when });
+      if (ko[p.id]) kos.push({ id: p.id, v: ko[p.id], when });
+    });
+    pots.push({ v: st.pot, when });
+    if (st.dur != null) durs.push({ v: st.dur, when });
+  });
+  rec('💰', 'Höchster Gewinn an einem Abend', nets, x => sgn(x.v), 1);
+  rec('🕳️', 'Höchster Verlust an einem Abend', losses, x => sgn(-x.v), 1);
+  rec('🏦', 'Grösster Pot', pots, x => chf(x.v), 1);
+  rec('🏧', 'Meiste Rebuys an einem Abend', rebuys, x => x.v + '×', 1);
+  rec('💥', 'Meiste All-ins an einem Abend', allins, x => x.v + '×', 1);
+  rec('🎯', 'Meiste Knockouts an einem Abend', kos, x => x.v + ' KOs', 1);
+  const sk = streaks(X.ss), pl = [], mi = [];
+  Object.entries(sk).forEach(([id, o]) => {
+    const span = r => r.from === r.to ? dS(r.from) : `${dS(r.from)} – ${dS(r.to)}`;
+    if (o.plus) pl.push({ id, v: o.plus.n, when: span(o.plus) });
+    if (o.minus) mi.push({ id, v: o.minus.n, when: span(o.minus) });
+  });
+  rec('🔥', 'Längste Plus-Serie', pl, x => x.v + ' Abende', 2);
+  rec('🥶', 'Längste Minus-Serie', mi, x => x.v + ' Abende', 2);
+  rec('⏱️', 'Längster Abend', durs, x => fDur(x.v), 60000);
+  return R;
+}
+function recordsHtml(X) {
+  const R = groupRecords(X);
+  if (!R.length) return '';
+  return `<h3>Rekorde${ib('records')}</h3><div class="card list">` + R.map(x => `<div class="li"><span class="ico">${x.icon}</span><span class="grow"><b>${esc(x.name)}</b><div class="mu">${esc(x.who)}</div></span><span class="num">${x.val}</span></div>`).join('') + `</div>`;
+}
+
+/* ---------- Spielerkarte ---------- */
+function playerHtml(c) {
+  const id = c.id;
+  const mine = D.sessions.filter(s => s.status === 'closed' && s.players.some(p => p.memberId === id));
+  const gids = [...new Set(mine.map(s => s.groupId))].filter(G);
+  if (c.gid && !gids.includes(c.gid)) c.gid = null;
+  let h = '';
+  if (gids.length > 1) h += `<div class="chips">${[['', 'Alle Gruppen']].concat(gids.map(g => [g, G(g).name])).map(([g, n]) => `<button class="chip ${(c.gid || '') === g ? 'on' : ''}" data-a="pGroup" data-id="${g}">${esc(n)}</button>`).join('')}</div>`;
+  const scope = mine.filter(s => !c.gid || s.groupId === c.gid);
+  if (!scope.length) return h + `<div class="empty">Noch keine abgeschlossenen Abende.</div><button class="btn block" data-a="hmenu">Mitglied bearbeiten</button>`;
+  // Statistik über alle Abende im Bereich (auch fremde Spieler, wegen Duellen)
+  const X = statsOf(c.gid ? D.sessions.filter(s => s.groupId === c.gid && s.status === 'closed') : D.sessions.filter(s => s.status === 'closed' && gids.includes(s.groupId)));
+  const q = X.arr.find(x => x.id === id);
+  const r1 = v => (Math.round(v * 10) / 10).toLocaleString('de-CH');
+  h += `<div class="tiles">${tile('Abende', q.nights)}${tile('Bilanz', `<span class="${cls(q.total)}">${sgn(q.total)}</span>`)}${tile('Ø pro Abend', `<span class="${cls(q.avg)}">${sgn(Math.round(q.avg))}</span>`)}${tile('Abende im Plus', `${q.wins} (${pct(q.wins, q.nights)})`)}
+    ${tile('ROI', q.roi == null ? '–' : pctS(q.roi))}${tile('CHF/h', q.perH == null ? '–' : `<span class="${cls(q.perH)}">${sgn(Math.round(q.perH))}</span>`)}
+    ${tile('All-ins gewonnen', q.allins ? `${q.allinWins}/${q.allins} (${pct(q.allinWins, q.allins)})` : '–')}${tile('Knockouts', q.ko)}</div>`;
+  // Verlauf
+  if (q.nights >= 2) {
+    const series = [];
+    X.series.forEach((x, i) => { if (X.ss[i].players.some(p => p.memberId === id)) series.push({ t: x.t, cum: { [id]: x.cum[id] } }); });
+    h += `<h3>Verlauf kumuliert (CHF)</h3><div class="card">${lineChart({ arr: [{ id }], series }, true)}</div>`;
+  }
+  // Höhen und Tiefen
+  const sk = streaks(X.ss)[id] || {};
+  const dS = t => new Date(t).toLocaleDateString('de-CH');
+  const line = (icon, n, v, sub) => `<div class="li"><span class="ico">${icon}</span><span class="grow"><b>${n}</b>${sub ? `<div class="mu">${sub}</div>` : ''}</span><span class="num">${v}</span></div>`;
+  const nights = X.ss.filter(s => s.players.some(p => p.memberId === id)).map(s => ({ s, p: sessStats(s).map[id] }));
+  const bestN = nights.reduce((a, x) => !a || (x.p.net ?? 0) > (a.p.net ?? 0) ? x : a, null);
+  const worstN = nights.reduce((a, x) => !a || (x.p.net ?? 0) < (a.p.net ?? 0) ? x : a, null);
+  h += `<h3>Höhen und Tiefen</h3><div class="card list">`;
+  if (bestN && bestN.p.net > 0) h += line('💰', 'Bester Abend', `<span class="pos">${sgn(bestN.p.net)}</span>`, dS(bestN.s.start));
+  if (worstN && worstN.p.net < 0) h += line('🕳️', 'Schlechtester Abend', `<span class="neg">${sgn(worstN.p.net)}</span>`, dS(worstN.s.start));
+  if (q.streak) h += line(q.streak.sg > 0 ? '📈' : '📉', 'Aktuelle Serie', `${q.streak.n}× ${q.streak.sg > 0 ? 'Plus' : 'Minus'}`);
+  if (sk.plus) h += line('🔥', 'Längste Plus-Serie', `${sk.plus.n} Abende`, sk.plus.from === sk.plus.to ? dS(sk.plus.from) : `${dS(sk.plus.from)} – ${dS(sk.plus.to)}`);
+  if (sk.minus) h += line('🥶', 'Längste Minus-Serie', `${sk.minus.n} Abende`, sk.minus.from === sk.minus.to ? dS(sk.minus.from) : `${dS(sk.minus.from)} – ${dS(sk.minus.to)}`);
+  h += line('🏧', 'Rebuys pro Abend', r1(q.rebuys / q.nights));
+  if (q.sd != null) h += line('🧊', 'Streuung', '± ' + NF.format(q.sd / 100));
+  h += `</div>`;
+  // Titelsammlung
+  const cnt = {};
+  nights.forEach(({ s }) => nightTitlesData(sessStats(s)).forEach(t => { if (t.ids.includes(id)) { const k = t.icon + ' ' + t.name; cnt[k] = (cnt[k] || 0) + 1; } }));
+  const tl = Object.entries(cnt).sort((a, b) => b[1] - a[1]);
+  const now = groupTitlesData(X).filter(t => t.ids.includes(id));
+  h += `<h3>Titelsammlung<button class="ib" data-a="titleInfo" data-k="night" aria-label="Erklärung">ⓘ</button></h3><div class="card list">`;
+  h += tl.length ? tl.map(([k, n]) => `<div class="li"><span class="grow">${esc(k)}</span><span class="num"><b>${n}×</b></span></div>`).join('') : `<div class="li mu">Noch kein Titel des Abends.</div>`;
+  h += `</div>`;
+  if (now.length) h += `<div class="mu" style="margin:0 2px 8px">Aktuell: ${now.map(t => esc(t.icon + ' ' + t.name)).join(' · ')}</div>`;
+  const recs = groupRecords(X).filter(r => r.ids.includes(id));
+  if (recs.length) h += `<h3>Rekorde</h3><div class="card list">${recs.map(r => line(r.icon, esc(r.name), r.val)).join('')}</div>`;
+  // Duelle
+  const opp = X.arr.filter(o => o.id !== id).map(o => ({ id: o.id, w: (X.beats[id] || {})[o.id] || 0, l: (X.beats[o.id] || {})[id] || 0 })).filter(o => o.w || o.l).sort((a, b) => (b.w + b.l) - (a.w + a.l));
+  if (opp.length) {
+    const x = duelData(X, q);
+    h += `<h3>Duelle${ib('duels')}</h3><div class="card list">${line('😈', 'Nemesis', esc(x.nem))}${line('🎯', 'Lieblingsopfer', esc(x.vic))}</div>`;
+    h += `<div class="card tw"><table><tr><th>Gegner</th><th>gewonnen</th><th>verloren</th><th>Bilanz</th></tr>${opp.map(o => `<tr><td>${esc(mName(o.id))}</td><td>${o.w}</td><td>${o.l}</td><td class="${cls(o.w - o.l)}">${o.w - o.l > 0 ? '+' : ''}${o.w - o.l}</td></tr>`).join('')}</table></div>`;
+  }
+  // Letzte Abende
+  h += `<h3>Abende</h3><div class="card list">` + nights.slice().reverse().slice(0, 15).map(({ s, p }) =>
+    `<div class="li tap" data-a="openSession" data-id="${s.id}"><span class="grow">${fDate(s.start)}<div class="mu">${esc((G(s.groupId) || {}).name || '')}${s.location ? ' · ' + esc(s.location) : ''}</div></span><b class="num ${cls(p.net)}">${p.net == null ? '–' : sgn(p.net)}</b><span class="chev">›</span></div>`).join('') + `</div>`;
+  if (nights.length > 15) h += `<div class="note">Die letzten 15 von ${nights.length} Abenden.</div>`;
+  return h;
+}
+
+function lineChart(X, noLegend) {
   const ids = X.arr.map(q => q.id), n = X.series.length;
   const pts = ids.map(id => { let last = 0; const a = [0]; X.series.forEach(x => { if (x.cum[id] != null) last = x.cum[id]; a.push(last); }); return a; });
   const all = pts.flat();
@@ -824,6 +1044,7 @@ function lineChart(X) {
   svg += `<text x="${L}" y="${H - 4}" class="axt">Start</text><text x="${W - R}" y="${H - 4}" text-anchor="end" class="axt">Abend ${n}</text>`;
   pts.forEach((a, k) => { svg += `<polyline fill="none" stroke="${COL[k % COL.length]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${a.map((v, i) => xp(i).toFixed(1) + ',' + yp(v).toFixed(1)).join(' ')}"/>`; });
   svg += `</svg>`;
+  if (noLegend) return svg;
   return svg + `<div class="lgd">${ids.map((id, k) => `<span><i style="background:${COL[k % COL.length]}"></i>${esc(mName(id))}</span>`).join('')}</div>`;
 }
 
@@ -969,6 +1190,11 @@ function groupPdfSection(d, g, until) {
     d.heading(`Titel (Abende bis ${new Date(until).toLocaleDateString('de-CH')})`);
     tt.forEach(x => { d.need(16); d.text(54, d.y, x.name, { size: 10, bold: true }); d.text(250, d.y, x.who, { size: 10 }); d.text(545, d.y, x.val, { size: 10, align: 'right' }); d.y -= 16; });
   }
+  const rr = groupRecords(X);
+  if (rr.length) {
+    d.heading(`Rekorde (Abende bis ${new Date(until).toLocaleDateString('de-CH')})`);
+    rr.forEach(x => { d.need(16); d.text(54, d.y, x.name, { size: 10, bold: true }); d.text(250, d.y, x.who.length > 48 ? x.who.slice(0, 47) + '...' : x.who, { size: 9.5 }); d.text(545, d.y, x.val, { size: 10, align: 'right' }); d.y -= 16; });
+  }
   if (Object.keys(X.beats).length) {
     d.heading('Duelle (All-ins mit Gegner)');
     d.table([{ h: 'Spieler', w: 125 }, { h: 'Knockouts', w: 70 }, { h: 'Nemesis', w: 150 }, { h: 'Lieblingsopfer', w: 150 }],
@@ -1059,7 +1285,7 @@ function backupDue() {
   return !META.lastBackup || Date.now() - META.lastBackup > BACKUP_DAYS * 86400000;
 }
 async function shareOrDownload(content, name, type) {
-  const blob = new Blob([content], { type });
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
   try {
     const file = new File([blob], name, { type });
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return true; }
@@ -1076,11 +1302,12 @@ const A = {
   back, tab: el => setTab(el.dataset.t),
   modalClose: closeModal,
   hmenu() {
+    if (cur().v === 'player') return A.memberMenu({ dataset: { id: cur().id } });
     const s = S(cur().id); if (!s) return;
     modal(`<h2>Abend ${fDate(s.start)}</h2>
       <button class="btn block" data-a="editTimes">${s.noTime ? 'Datum & Standort ändern' : 'Zeiten & Standort ändern'}</button>
       <button class="btn block" data-a="showChips">Chipaufteilung anzeigen</button>
-      ${s.status === 'closed' ? '<button class="btn block" data-a="exportPdf">Als PDF exportieren</button>' : ''}
+      ${s.status === 'closed' ? '<button class="btn block" data-a="shareImg">Als Bild teilen</button><button class="btn block" data-a="exportPdf">Als PDF exportieren</button>' : ''}
       ${s.status === 'open' ? '<button class="btn block" data-a="addPlayers">Spieler stösst dazu</button>' : '<button class="btn block" data-a="editEnds">Endbeträge bearbeiten</button><button class="btn block" data-a="reopen">Wieder öffnen</button>'}
       <button class="btn danger block" data-a="delSession">Abend löschen</button>
       <button class="btn block" data-a="modalClose">Schliessen</button>`);
@@ -1206,6 +1433,8 @@ const A = {
     go({ v: 'session', id: s.id });
   },
   openSession: el => go({ v: 'session', id: el.dataset.id }),
+  openPlayer: el => go({ v: 'player', id: el.dataset.id, gid: el.dataset.g || null }),
+  pGroup(el) { cur().gid = el.dataset.id || null; render(); },
 
   buy(el) {
     const s = S(cur().id), g = G(s.groupId), m = el.dataset.m;
@@ -1478,6 +1707,19 @@ const A = {
     const name = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${(g ? g.name : 'Pokerabend').trim().replace(/[^\wäöüÄÖÜéèàç-]+/g, '_')}.pdf`;
     try { shareOrDownload(sessionPdf(s), name, 'application/pdf'); }
     catch (e) { console.error(e); alert('PDF-Export fehlgeschlagen: ' + e.message); }
+  },
+  shareImg() {
+    const s = S(cur().id), g = G(s.groupId);
+    closeModal();
+    const d = new Date(s.start);
+    const name = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${(g ? g.name : 'Pokerabend').trim().replace(/[^\wäöüÄÖÜéèàç-]+/g, '_')}.png`;
+    try {
+      // synchron bis zum Teilen, damit iOS den Tipp noch als Benutzeraktion wertet
+      const url = sessionImage(s).toDataURL('image/png');
+      const bin = atob(url.split(',')[1]), arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      shareOrDownload(new Blob([arr], { type: 'image/png' }), name, 'image/png');
+    } catch (e) { console.error(e); alert('Bild-Export fehlgeschlagen: ' + e.message); }
   },
   async exportJson() {
     const txt = JSON.stringify({ app: 'pokerrunde', format: 1, exported: new Date().toISOString(), data: D });
