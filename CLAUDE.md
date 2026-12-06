@@ -24,8 +24,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.20 → nächste 1.21).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v21` → `pokerrunde-v22`).
+1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.21 → nächste 1.22).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v22` → `pokerrunde-v23`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -42,7 +42,9 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - `D = { members, groups, sessions }`
 - Mitglied: `{ id, name, archived? }`
 - Gruppe: `{ id, name, memberIds, buyIn, sb, bb, chips: [{ color, name, hex, value, count }] }`
-- Abend: `{ id, groupId, start, end, status: 'open'|'closed', noTime?, location?, blinds: { sb, bb }, chips, players: [{ memberId, end, left?, joined? }], events, pauses: [{ from, to }] }`
+- Abend: `{ id, groupId, start, end, status: 'open'|'closed', noTime?, location?, blinds: { sb, bb }, chips, players: [{ memberId, end, left?, joined?, chipCount? }], events, pauses: [{ from, to }] }`
+- `chipCount`: `{ blau: n, rot: n, … }`, nur gesetzt, wenn der Endbetrag per Chipzählung erfasst wurde (zum Wiederherstellen beim Bearbeiten).
+- `META.endMode`: `'amt'` oder `'chips'`, zuletzt gewählte Erfassungsart für Endbeträge.
 - Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`
 - Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden und beim Backup-Import (`groupDefaults`, `normChips`).
 
@@ -58,6 +60,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Pausen: Spielzeit steht still. Dauer, CHF/h, Zeit am Tisch und Zeit bis Rebuy ohne Pausen (`pausedMs`). Wiederöffnen eines Abends zählt die Zwischenzeit als Pause.
 - Nachgetragene Abende (`noTime`): keine Zeitwerte, fliessen nicht in Dauer/CHF/h der Statistik ein. Im CSV bleibt «Dauer h» leer.
 - Spieler können später dazustossen (`joined`) und früher gehen (`left` + Endbetrag). Beim Dazustossen sind Gruppenmitglieder, alle übrigen aktiven Mitglieder (werden dabei in die Gruppe aufgenommen) oder ein neues Mitglied wählbar.
+- Endbeträge (Abschluss und früher Gehen) wahlweise als «Betrag» oder «Chips zählen» (Anzahl je Farbe × Chipwerte des Abends). Wahl wird gemerkt. Ohne Chips nur Betrag. Früher gegangene Spieler behalten beim Abschluss ihren ausbezahlten Betrag.
 - Gruppenstatistik mit Stichtag («Statistik bis und mit»). Im PDF umfasst die Gruppenstatistik nur Abende bis und mit dem exportierten Abend.
 - PDF-Dateiname: `JJJJMMTT_Gruppenname.pdf` (Datum des Abends).
 - Chips: nur die 5 Farben Blau, Rot, Weiss, Grün, Schwarz (`CHIP_COLORS`), jede höchstens einmal pro Gruppe, nach Wert sortiert. Standard: 0.10/0.20/0.50/1.00/2.00 CHF, 10/10/10/6/3 Stück = CHF 20.00. Ein neuer Abend speichert Blinds und Chips als Kopie.
