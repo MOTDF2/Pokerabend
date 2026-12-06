@@ -135,6 +135,9 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 .cpick button.on{border-color:var(--pri);box-shadow:0 0 0 2px var(--pri)}
 .cpick button:disabled{opacity:.35;cursor:default}
 .sub{color:var(--mu);font-size:13px;margin:-2px 2px 10px}
+.cnt{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:8px}
+.cntc{margin:0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;color:var(--mu)}
+.cntc input{text-align:center;padding:8px 2px;margin:0}
 .note{font-size:12px;color:var(--mu);margin:6px 2px}
 td.pl{color:var(--pri);font-weight:600}
 </style>
@@ -156,7 +159,7 @@ td.pl{color:var(--pri);font-weight:600}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '1.20';
+const APP_VERSION = '1.21';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -501,11 +504,15 @@ const VIEWS = {
 
   settle(c) {
     const s = S(c.id); if (!s) return null;
-    const st = sessStats(s);
+    const st = sessStats(s), mode = endMode(s);
+    if (!c.draft) { c.draft = {}; s.players.forEach(p => { c.draft[p.memberId] = { amt: amtIn(p.end), cnt: p.chipCount || null }; }); }
     let h = `<h3>Endbeträge erfassen${ib('endAmount')}</h3>`;
+    if (sessChips(s).length) h += endModeSeg(mode, 'endMode');
     st.players.slice().sort((a, b) => mName(a.id).localeCompare(mName(b.id), 'de')).forEach(p => {
+      const d = c.draft[p.id] || { amt: '', cnt: null };
       h += `<div class="card"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}</div><div class="mu">Buy-ins: ${p.buys.length}× · ${chf(p.buy)}${p.left ? ` · gegangen ${fTime(p.left)}` : ''}</div></div>
-        <div style="width:120px"><input inputmode="decimal" class="endInp" data-m="${p.id}" value="${amtIn(p.end)}" placeholder="0.00"></div></div></div>`;
+        ${pMode(mode, p) === 'amt' ? `<div style="width:120px">${endInputs(s, p.id, d.amt, null, 'amt')}</div>` : `<b class="num" data-cv="${p.id}">–</b>`}</div>
+        ${pMode(mode, p) === 'chips' ? endInputs(s, p.id, null, d.cnt, 'chips') : ''}</div>`;
     });
     h += `<div class="card" data-sum></div>`;
     h += `<button class="btn pri block big" data-a="settleSave">Abend abschliessen</button>`;
@@ -752,7 +759,7 @@ function statsHtml(g, c) {
 }
 
 const HELP = {
-  endAmount: 'Endbetrag = Chips bzw. Geld, das ein Spieler am Schluss vor sich hat (CHF). Die Summe aller Endbeträge muss der Summe der Buy-ins entsprechen.',
+  endAmount: 'Endbetrag = Chips bzw. Geld, das ein Spieler am Schluss vor sich hat (CHF). Die Summe aller Endbeträge muss der Summe der Buy-ins entsprechen. «Betrag»: direkt in CHF eingeben. «Chips zählen»: Anzahl Chips je Farbe eingeben, der Betrag wird mit den Chipwerten des Abends berechnet. Wer früher gegangen ist, behält den ausbezahlten Betrag.',
   backup: 'Die Daten liegen nur auf diesem Gerät. Safari und Homescreen-App speichern getrennt: Backup und Import immer in der Homescreen-App.',
   gmembers: 'Entfernte Mitglieder bleiben in vergangenen Abenden und in der Statistik erhalten.',
   noTime: 'Nachgetragen ohne Uhrzeiten: Buy-ins und All-ins antippen, dann Endbeträge erfassen. Dauer, CHF/h und Zeit bis Rebuy entfallen.',
@@ -1048,12 +1055,75 @@ function lineChart(X, noLegend) {
   return svg + `<div class="lgd">${ids.map((id, k) => `<span><i style="background:${COL[k % COL.length]}"></i>${esc(mName(id))}</span>`).join('')}</div>`;
 }
 
+/* ---------- Endbetrag: Betrag oder Chipzählung ---------- */
+const sessChips = s => normChips(s.chips || (G(s.groupId) || {}).chips || []);
+const endMode = s => sessChips(s).length && META.endMode === 'chips' ? 'chips' : 'amt';
+const pMode = (mode, pl) => mode === 'chips' && !pl.left ? 'chips' : 'amt';
+const cntSum = (s, cnt) => cnt ? sessChips(s).reduce((a, c) => a + (cnt[c.color] || 0) * c.value, 0) : null;
+function endModeSeg(mode, action) {
+  return `<div class="seg" style="position:static"><button class="${mode === 'amt' ? 'on' : ''}" data-a="${action}" data-mode="amt">Betrag</button><button class="${mode === 'chips' ? 'on' : ''}" data-a="${action}" data-mode="chips">Chips zählen</button></div>`;
+}
+function endInputs(s, mid, amt, cnt, mode) {
+  if (mode === 'amt') return `<input inputmode="decimal" class="endInp" data-m="${mid}" value="${esc(amt)}" placeholder="0.00">`;
+  return `<div class="cnt">${sessChips(s).map(c => `<label class="cntc">${chipSvg(c.color, 26)}<span>${NF.format(c.value / 100)}</span><input inputmode="numeric" class="cntInp" data-m="${mid}" data-k="${c.color}" value="${cnt && cnt[c.color] != null ? cnt[c.color] : ''}" placeholder="0" aria-label="Anzahl ${esc(c.name)}"></label>`).join('')}</div>`;
+}
+// Liest die Eingaben eines Spielers: v = Rappen, null (leer) oder NaN (ungültig); cnt = Anzahl je Farbe
+function readEnd(root, s, mid, mode) {
+  if (mode === 'amt') { const i = root.querySelector(`.endInp[data-m="${mid}"]`); return { v: parseAmt(i ? i.value : ''), cnt: null }; }
+  const chips = sessChips(s), cnt = {};
+  let v = 0, any = false, bad = false;
+  root.querySelectorAll(`.cntInp[data-m="${mid}"]`).forEach(i => {
+    const t = i.value.trim(); if (t === '') return;
+    const n = Number(t);
+    if (!Number.isInteger(n) || n < 0) { bad = true; return; }
+    const c = chips.find(x => x.color === i.dataset.k); if (!c) return;
+    any = true; cnt[c.color] = n; v += n * c.value;
+  });
+  return { v: bad ? NaN : any ? v : null, cnt: any && !bad ? cnt : null };
+}
+// Übernimmt die Eingaben in einen Entwurf, damit beim Umschalten nichts verloren geht
+function syncEnd(root, s, mid, mode, d) {
+  const r = readEnd(root, s, mid, mode);
+  if (mode === 'amt') {
+    const i = root.querySelector(`.endInp[data-m="${mid}"]`); if (i) d.amt = i.value;
+    if (d.cnt && cntSum(s, d.cnt) !== r.v) d.cnt = null;
+  } else {
+    d.cnt = r.cnt;
+    if (r.v != null && !isNaN(r.v)) d.amt = amtIn(r.v);
+  }
+}
+function setChipCount(s, p, mode, r) {
+  if (mode === 'chips' && r.cnt) p.chipCount = r.cnt;
+  else if (!p.chipCount || cntSum(s, p.chipCount) !== p.end) delete p.chipCount;
+}
+function leaveModal() {
+  const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m), p = sessStats(s).map[M.m];
+  const mode = endMode(s), first = !pl.left;
+  const d = M.ld || (M.ld = { amt: amtIn(pl.end), cnt: pl.chipCount || null });
+  modal(`<h2>${esc(mName(M.m))}${first ? ' geht' : ''}</h2><div class="mu">${first ? '' : `Gegangen um ${fTime(pl.left)} · `}Buy-ins: ${p.buys.length}× · ${chf(p.buy)}</div>
+    ${sessChips(s).length ? `<div style="margin-top:12px">${endModeSeg(mode, 'leaveMode')}</div>` : ''}
+    ${mode === 'amt' ? `<label>${first ? 'Endbetrag (Chips beim Gehen, CHF)' : 'Ausbezahlter Endbetrag (CHF)'}${endInputs(s, M.m, d.amt, null, 'amt')}</label>`
+      : `<div class="lbl">Anzahl Chips beim Gehen</div>${endInputs(s, M.m, null, d.cnt, 'chips')}<div class="row" style="margin-top:10px"><span class="grow">Endbetrag</span><b class="num" data-cv="${M.m}">–</b></div>`}
+    ${first ? `<div class="mbtns"><button class="btn" data-a="modalClose">Abbrechen</button><button class="btn pri" data-a="leaveSave">Auszahlen</button></div>`
+      : `<button class="btn pri block" data-a="leaveSave">Endbetrag speichern</button><button class="btn block" data-a="rejoin">Kommt zurück an den Tisch</button><button class="btn block" data-a="modalClose">Schliessen</button>`}`);
+  updateLeaveSum();
+}
+function updateLeaveSum() {
+  const s = S(cur().id), el = $('sheet').querySelector(`[data-cv="${M.m}"]`); if (!s || !el) return;
+  const r = readEnd($('sheet'), s, M.m, 'chips');
+  el.textContent = r.v == null ? '–' : isNaN(r.v) ? 'ungültig' : chf(r.v);
+}
+
 function updateSettleSum() {
   const box = document.querySelector('[data-sum]'); if (!box) return;
   const s = S(cur().id); if (!s) return;
-  const st = sessStats(s);
+  const st = sessStats(s), mode = endMode(s);
   let sum = 0, bad = false, empty = 0;
-  document.querySelectorAll('.endInp').forEach(i => { const v = parseAmt(i.value); if (v == null) empty++; else if (isNaN(v) || v < 0) bad = true; else sum += v; });
+  s.players.forEach(p => {
+    const r = readEnd($('app'), s, p.memberId, pMode(mode, p));
+    if (r.v == null) empty++; else if (isNaN(r.v) || r.v < 0) bad = true; else sum += r.v;
+    const cv = document.querySelector(`[data-cv="${p.memberId}"]`); if (cv) cv.textContent = r.v == null ? '–' : isNaN(r.v) ? '?' : chf(r.v);
+  });
   const diff = sum - st.pot;
   box.innerHTML = `<div class="row"><span class="grow">Summe Buy-ins</span><b class="num">${chf(st.pot)}</b></div>
     <div class="row"><span class="grow">Summe Endbeträge</span><b class="num">${chf(sum)}</b></div>
@@ -1445,14 +1515,7 @@ const A = {
     const s = S(cur().id), g = G(s.groupId), m = el.dataset.m;
     const pl = s.players.find(p => p.memberId === m);
     M = { m };
-    if (pl.left) {
-      modal(`<h2>${esc(mName(m))}</h2><div class="mu">Gegangen um ${fTime(pl.left)}</div>
-        <label>Ausbezahlter Endbetrag (CHF)<input inputmode="decimal" data-f="lAmt" value="${amtIn(pl.end)}"></label>
-        <button class="btn pri block" data-a="leaveSave">Endbetrag speichern</button>
-        <button class="btn block" data-a="rejoin">Kommt zurück an den Tisch</button>
-        <button class="btn block" data-a="modalClose">Schliessen</button>`);
-      return;
-    }
+    if (pl.left) { leaveModal(); return; }
     const hasEv = s.events.some(e => e.memberId === m || e.opp === m);
     modal(`<h2>${esc(mName(m))}</h2>
       <button class="btn pri block" data-a="leave">Geht früher: auszahlen</button>
@@ -1462,26 +1525,29 @@ const A = {
       <button class="btn block" data-a="modalClose">Schliessen</button>`);
   },
   leave() {
-    const s = S(cur().id), p = sessStats(s).map[M.m];
-    modal(`<h2>${esc(mName(M.m))} geht</h2><div class="mu">Buy-ins: ${p.buys.length}× · ${chf(p.buy)}</div>
-      <label>Endbetrag (Chips beim Gehen, CHF)<input inputmode="decimal" data-f="lAmt" placeholder="0.00"></label>
-      <div class="mbtns"><button class="btn" data-a="modalClose">Abbrechen</button><button class="btn pri" data-a="leaveSave">Auszahlen</button></div>`);
-    focusField('[data-f=lAmt]');
+    M.ld = null; leaveModal();
+    focusField(endMode(S(cur().id)) === 'chips' ? '.cntInp' : '.endInp');
+  },
+  leaveMode(el) {
+    const s = S(cur().id);
+    syncEnd($('sheet'), s, M.m, endMode(s), M.ld);
+    META.endMode = el.dataset.mode; saveMeta(); leaveModal();
   },
   leaveSave() {
-    const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m);
-    const v = parseAmt(document.querySelector('[data-f=lAmt]').value);
-    if (v == null || isNaN(v) || v < 0) return toast('Bitte gültigen Endbetrag eingeben.');
+    const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m), mode = endMode(s);
+    const r = readEnd($('sheet'), s, M.m, mode), v = r.v;
+    if (v == null || isNaN(v) || v < 0) return toast(mode === 'chips' ? 'Bitte Anzahl Chips eingeben.' : 'Bitte gültigen Endbetrag eingeben.');
     const first = !pl.left;
     pl.end = v; if (first) pl.left = Date.now();
+    setChipCount(s, pl, mode, r);
     save(); closeModal(); render();
     const net = v - sessStats(s).map[M.m].buy, m = M.m;
-    if (first) toast(`${mName(m)} geht: ${sgn(net)}`, 'Rückgängig', () => { pl.left = null; pl.end = null; save(); render(); });
+    if (first) toast(`${mName(m)} geht: ${sgn(net)}`, 'Rückgängig', () => { pl.left = null; pl.end = null; delete pl.chipCount; save(); render(); });
   },
   rejoin() {
     const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m);
     if (!confirm(`${mName(M.m)} kommt zurück? Der Endbetrag wird zurückgesetzt, Buy-ins bleiben bestehen.`)) return;
-    pl.left = null; pl.end = null; save(); closeModal(); render();
+    pl.left = null; pl.end = null; delete pl.chipCount; save(); closeModal(); render();
   },
   buyCustom() {
     const v = parseAmt(document.querySelector('[data-f=cAmt]').value);
@@ -1562,19 +1628,24 @@ const A = {
     if (p.to - p.from < 60000) s.pauses = s.pauses.filter(x => x !== p);
     save(); render(); toast(`Weiter nach ${fDur(p.to - p.from)} Pause`);
   },
+  endMode(el) {
+    const c = cur(), s = S(c.id), mode = endMode(s);
+    s.players.forEach(p => syncEnd($('app'), s, p.memberId, pMode(mode, p), c.draft[p.memberId] || (c.draft[p.memberId] = { amt: '', cnt: null })));
+    META.endMode = el.dataset.mode; saveMeta(); render();
+  },
   endSession() { go({ v: 'settle', id: cur().id }); },
   editEnds() { closeModal(); go({ v: 'settle', id: cur().id }); },
   settleSave() {
     const s = S(cur().id);
-    const vals = {};
+    const vals = {}, reads = {}, mode = endMode(s);
     let empty = 0, bad = false;
-    document.querySelectorAll('.endInp').forEach(i => { const v = parseAmt(i.value); if (v == null) empty++; else if (isNaN(v) || v < 0) bad = true; vals[i.dataset.m] = v; });
+    s.players.forEach(p => { const r = readEnd($('app'), s, p.memberId, pMode(mode, p)); reads[p.memberId] = r; if (r.v == null) empty++; else if (isNaN(r.v) || r.v < 0) bad = true; vals[p.memberId] = r.v; });
     if (bad) return toast('Ungültige Eingabe.');
     if (empty && !confirm(`${empty} leere${empty > 1 ? ' Felder werden' : 's Feld wird'} als CHF 0.00 gespeichert. Weiter?`)) return;
     const st = sessStats(s);
     const sum = Object.values(vals).reduce((a, v) => a + (v || 0), 0);
     if (sum !== st.pot && !confirm(`Kontrollsumme stimmt nicht (Differenz ${sgn(sum - st.pot)}). Trotzdem speichern?`)) return;
-    s.players.forEach(p => { p.end = vals[p.memberId] || 0; });
+    s.players.forEach(p => { p.end = vals[p.memberId] || 0; setChipCount(s, p, pMode(mode, p), reads[p.memberId]); });
     if (s.status !== 'closed') { s.status = 'closed'; s.end = s.noTime ? s.start : Date.now(); (s.pauses || []).forEach(p => { if (!p.to) p.to = s.end; }); }
     save(); stack.pop(); render(); window.scrollTo(0, 0);
   },
@@ -1747,7 +1818,11 @@ document.addEventListener('click', ev => {
   const el = ev.target.closest('[data-a]'); if (!el) return;
   const fn = A[el.dataset.a]; if (fn) fn(el);
 });
-document.addEventListener('input', ev => { if (ev.target.classList.contains('endInp')) updateSettleSum(); });
+document.addEventListener('input', ev => {
+  const t = ev.target;
+  if (!t.classList.contains('endInp') && !t.classList.contains('cntInp')) return;
+  if (t.closest('#sheet')) updateLeaveSum(); else updateSettleSum();
+});
 document.addEventListener('change', ev => {
   const el = ev.target;
   if (el.dataset.g || el.dataset.c) {
