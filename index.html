@@ -139,6 +139,13 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 .cntc{margin:0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;color:var(--mu)}
 .cntc input{text-align:center;padding:8px 2px;margin:0}
 .sbtn.neg{background:#b91c1c}.sbtn:disabled{opacity:.35}
+.sbtn:not(.pri):not(.warn):not(.neg){background:var(--chip);color:var(--tx)}
+.clock{font-size:60px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;line-height:1.1;margin-top:6px}
+.clock.warn,.bigc.warn{color:var(--neg)}
+.clkbar{justify-content:center;gap:6px;margin-top:6px}
+.bigview{position:fixed;inset:0;z-index:60;background:#0b1f14;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;cursor:pointer}
+.bigl{font-size:28px;opacity:.85}.bigc{font-size:min(30vw,200px);font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+.bigc.warn{color:#f87171}.bigb{font-size:34px;font-weight:700;margin-top:8px}.bign{font-size:20px;opacity:.8;margin-top:10px}
 .lvrow{display:grid;grid-template-columns:44px 1fr 1fr 56px 30px;gap:6px;align-items:center;margin:6px 0}
 .lvrow input{padding:8px;margin:0;text-align:right}
 .lvrow.chhead span:nth-child(n+2){text-align:right}
@@ -160,10 +167,11 @@ td.pl{color:var(--pri);font-weight:600}
 </nav></footer>
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <div id="toast" class="toast hidden"></div>
+<div id="big" class="bigview hidden" data-a="bigClose"></div>
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '1.22';
+const APP_VERSION = '24';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -300,7 +308,9 @@ const DEFAULT_TOUR = () => ({
   ante: { on: true, type: 'bb', from: 4 },
   rebuy: { on: true, until: 4, max: 0 },
   payout: { mode: 'auto', fix: [50, 30, 20] },
-  ko: true
+  ko: true,
+  breaks: { on: true, after: [4, 8], min: 10 },
+  timer: { on: true, sound: true, warn: 1, wake: true }
 });
 function tourDefaults(t) {
   const d = DEFAULT_TOUR();
@@ -313,8 +323,132 @@ function tourDefaults(t) {
   t.rebuy = Object.assign(d.rebuy, t.rebuy || {});
   t.payout = Object.assign(d.payout, t.payout || {});
   if (t.ko == null) t.ko = true;
+  return tourNorm(t);
+}
+// Felder ab Version 24 (Timer, Pausen-Levels); gilt auch für Turnier-Kopien in Abenden
+function tourNorm(t) {
+  const d = DEFAULT_TOUR();
+  t.breaks = Object.assign(d.breaks, t.breaks || {});
+  if (!Array.isArray(t.breaks.after)) t.breaks.after = [];
+  t.timer = Object.assign(d.timer, t.timer || {});
   return t;
 }
+const normSessions = () => D.sessions.forEach(s => { if (isTour(s) && s.tour) { tourNorm(s.tour); if (!s.tour.clock && s.status === 'open') s.tour.clock = { t: Date.now(), brk: false }; } });
+
+/* ---------- Blind-Timer ---------- */
+// Wandzeit, zu der ab a die Spielzeit ms abgelaufen ist (Pausen stehen still)
+function wallAfter(s, a, ms) {
+  let t = a;
+  const ps = (s.pauses || []).filter(p => (p.to || Infinity) > a).sort((x, y) => x.from - y.from);
+  for (const p of ps) {
+    const f = Math.max(p.from, t);
+    if (f - t >= ms) return t + ms;
+    ms -= f - t;
+    if (!p.to) return Infinity;
+    t = Math.max(t, p.to);
+  }
+  return t + ms;
+}
+const brkAfter = (t, i) => !!t.breaks.on && t.breaks.min > 0 && t.breaks.after.includes(i + 1);
+const timerOn = s => isTour(s) && s.status === 'open' && !s.noTime && !!s.tour.timer.on;
+function clk(s) {
+  const t = s.tour;
+  if (!t.clock) { const ev = s.events.filter(e => e.type === 'level').pop(); t.clock = { t: ev ? ev.t : s.start, brk: false }; }
+  return t.clock;
+}
+const phaseMs = s => clk(s).brk ? s.tour.breaks.min * 60000 : (s.tour.levels[tLv(s)].min || 0) * 60000;
+function remain(s, now) { now = now || Date.now(); const c = clk(s); return phaseMs(s) - (now - c.t - pausedMs(s, c.t, now)); }
+const fClock = ms => { const x = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(x / 60) + ':' + String(x % 60).padStart(2, '0'); };
+// Abgelaufene Phasen weiterschalten; liefert die letzte Änderung oder null
+function clockTick(s) {
+  const t = s.tour, now = Date.now();
+  let last = null;
+  for (let n = 0; n < 200 && remain(s, now) <= 0; n++) {
+    const c = clk(s), i = tLv(s), end = wallAfter(s, c.t, phaseMs(s));
+    if (!isFinite(end) || end > now) break;
+    if (!c.brk && brkAfter(t, i)) { t.clock = { t: end, brk: true }; s.events.push({ id: uid(), t: end, type: 'break', lv: i, min: t.breaks.min }); last = 'break'; }
+    else if (i < t.levels.length - 1) { t.clock = { t: end, brk: false }; t.level = i + 1; s.events.push({ id: uid(), t: end, type: 'level', lv: i + 1 }); last = 'level'; }
+    else break;
+  }
+  return last;
+}
+// Ton (Web Audio). iOS gibt Ton erst nach einer Berührung frei.
+let AC = null;
+function audioUnlock() {
+  try {
+    if (!AC) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; AC = new C(); }
+    if (AC.state === 'suspended') AC.resume();
+  } catch (e) {}
+}
+function beep(n, len, freq) {
+  if (!AC) return;
+  try {
+    if (AC.state === 'suspended') AC.resume();
+    for (let k = 0; k < n; k++) {
+      const o = AC.createOscillator(), g = AC.createGain(), st = AC.currentTime + k * (len + 0.15);
+      o.type = 'sine'; o.frequency.value = freq || 880;
+      g.gain.setValueAtTime(0.0001, st); g.gain.exponentialRampToValueAtTime(0.5, st + 0.02);
+      g.gain.setValueAtTime(0.5, st + len - 0.05); g.gain.exponentialRampToValueAtTime(0.0001, st + len);
+      o.connect(g); g.connect(AC.destination); o.start(st); o.stop(st + len + 0.02);
+    }
+  } catch (e) {}
+}
+// Bildschirm wach halten (Screen Wake Lock)
+let WL = null;
+async function wakeWant(on) {
+  if (!('wakeLock' in navigator)) return;
+  try {
+    if (on && !WL) { WL = 'pending'; const l = await navigator.wakeLock.request('screen'); WL = l; l.addEventListener('release', () => { if (WL === l) WL = null; }); }
+    else if (!on && WL && WL !== 'pending') { const l = WL; WL = null; await l.release(); }
+  } catch (e) { WL = null; }
+}
+function clockHtml(s) {
+  const t = s.tour, i = tLv(s), c = clk(s), r = remain(s), warn = t.timer.warn > 0 && r <= t.timer.warn * 60000;
+  return `<div class="clock${warn ? ' warn' : ''}" data-clock>${fClock(r)}</div>
+    <div class="row clkbar"><button class="sbtn" data-a="clkAdj" data-d="-1">−1 min</button><button class="sbtn" data-a="clkAdj" data-d="0" aria-label="Neu starten">↺</button><button class="sbtn" data-a="clkAdj" data-d="1">+1 min</button>
+    <button class="sbtn pri" data-a="${isPaused(s) ? 'resume' : 'pause'}">${isPaused(s) ? '▶' : '⏸'}</button><button class="sbtn" data-a="bigOpen" aria-label="Grossanzeige">⛶</button></div>`;
+}
+function bigHtml(s) {
+  const t = s.tour, i = tLv(s), c = clk(s), r = remain(s), warn = t.timer.warn > 0 && r <= t.timer.warn * 60000;
+  const act = s.players.filter(p => !p.out).length;
+  const nxt = c.brk ? (t.levels[i + 1] ? `Danach Level ${i + 2}: ${lvTxt(t, i + 1)}` : '') : brkAfter(t, i) ? `Danach Pause ${t.breaks.min} min` : t.levels[i + 1] ? `Nächstes: ${lvTxt(t, i + 1)}` : 'Letztes Level';
+  return `<div class="bigl">${c.brk ? '☕ Pause' : `Level ${i + 1}`}${isPaused(s) ? ' · angehalten' : ''}</div>
+    <div class="bigc${warn ? ' warn' : ''}" data-clock>${fClock(r)}</div>
+    ${c.brk ? '' : `<div class="bigb">${lvTxt(t, i)}</div>`}
+    <div class="bign">${nxt}</div><div class="bign">${act} von ${s.players.length} Spielern${rebuyOpen(s) && t.rebuy.on ? ` · Rebuys bis Ende Level ${t.rebuy.until}` : ''}</div>
+    <div class="bign" style="margin-top:24px;opacity:.6">Tippen zum Schliessen</div>`;
+}
+let warnKey = null;
+function timerLoop() {
+  const c = cur();
+  let viewS = null;
+  D.sessions.filter(timerOn).forEach(s => {
+    const ch = clockTick(s), here = c.v === 'session' && c.id === s.id;
+    if (here) viewS = s;
+    if (ch) {
+      save();
+      if (s.tour.timer.sound) ch === 'break' ? beep(2, 0.6, 660) : beep(3, 0.25, 990);
+      const i = tLv(s);
+      if (here || !$('big').classList.contains('hidden')) {
+        render();
+        toast(ch === 'break' ? `Pause ${s.tour.breaks.min} min` : `Level ${i + 1}: ${lvTxt(s.tour, i)}${s.tour.rebuy.on && i + 1 === s.tour.rebuy.until + 1 ? ' · Rebuy-Phase beendet' : ''}`);
+      }
+    }
+    const r = remain(s), w = s.tour.timer.warn, k = s.id + ':' + tLv(s) + ':' + clk(s).brk + ':' + clk(s).t;
+    if (w > 0 && r > 0 && r <= w * 60000 && warnKey !== k) { warnKey = k; if (s.tour.timer.sound && !isPaused(s)) beep(1, 0.4, 880); }
+  });
+  const big = $('big'), bs = big.dataset.s && S(big.dataset.s);
+  if (!big.classList.contains('hidden') && !(bs && timerOn(bs))) bigClose();
+  document.querySelectorAll('[data-clock]').forEach(el => {
+    const s = el.closest('#big') ? bs : viewS; if (!s) return;
+    const r = remain(s); el.textContent = fClock(r);
+    el.classList.toggle('warn', s.tour.timer.warn > 0 && r <= s.tour.timer.warn * 60000);
+  });
+  const ws = viewS || (bs && timerOn(bs) ? bs : null);
+  wakeWant(!!ws && ws.tour.timer.wake && !document.hidden);
+}
+function bigRender() { const b = $('big'), s = b.dataset.s && S(b.dataset.s); if (s && !b.classList.contains('hidden')) b.innerHTML = bigHtml(s); }
+function bigClose() { $('big').classList.add('hidden'); $('big').innerHTML = ''; }
 const tStack = t => chipSum(t.chips);
 const tLv = s => Math.max(0, Math.min(s.tour.level || 0, s.tour.levels.length - 1));
 const buyAmt = s => isTour(s) ? s.tour.fee : G(s.groupId).buyIn;
@@ -410,6 +544,12 @@ function tourSettingsHtml(t, isGroup) {
       <button class="ibtn" data-a="lvDel" data-i="${i}" aria-label="Level löschen">✕</button></div>`;
   });
   h += `<button class="btn block" data-a="lvAdd">+ Level hinzufügen</button></div>`;
+  h += `<h3>Pausen${ib('breaks')}</h3><div class="card">${tg('brkOn', t.breaks.on, 'Pausen einplanen')}`;
+  if (t.breaks.on) h += `<label>Pause nach Level (z. B. 4, 8)<input type="text" data-ts="brkAfter" value="${t.breaks.after.join(', ')}" autocomplete="off"></label>
+    <label>Dauer (min)<input inputmode="numeric" data-ts="brkMin" value="${t.breaks.min}"></label>`;
+  h += `</div><h3>Timer${ib('timer')}</h3><div class="card">${tg('timerOn', t.timer.on, 'Blind-Timer mit Restzeit, Level wechselt automatisch')}`;
+  if (t.timer.on) h += tg('sound', t.timer.sound, 'Ton bei Levelwechsel und Pause') + `<label>Warnung vor Levelende (min, 0 = aus)<input inputmode="numeric" data-ts="warn" value="${t.timer.warn}"></label>` + tg('wake', t.timer.wake, 'Bildschirm wach halten');
+  h += `</div>`;
   h += `<h3>Ante${ib('ante')}</h3><div class="card">${tg('anteOn', t.ante.on, 'Ante spielen')}`;
   if (t.ante.on) h += `<label>Art<select data-ts="anteType"><option value="bb" ${t.ante.type === 'bb' ? 'selected' : ''}>Big-Blind-Ante (BB zahlt für alle)</option><option value="all" ${t.ante.type === 'all' ? 'selected' : ''}>Klassisch (jeder zahlt)</option></select></label>
     <label>Ab Level<input inputmode="numeric" data-ts="anteFrom" value="${t.ante.from}"></label>
@@ -433,9 +573,11 @@ function tourLiveHtml(s) {
   const ko = nightKo(s, st), pz = (s.pauses || []).find(p => !p.to);
   let h = sessSub(s) + `<div class="sum" data-host><div><div class="mu">Level</div><b>${i + 1}</b></div><div><div class="mu">Preispool${ib('pool')}</div><b class="num">${NF.format(st.pot / 100)}</b></div>${s.noTime ? '' : `<div><div class="mu">Dauer</div><b data-dur>${fDur(st.dur)}</b></div>`}<div><div class="mu">Spieler</div><b>${act.length}<span class="mu">/${s.players.length}</span></b></div></div>`;
   if (s.noTime) h = `<div class="mu" style="margin:0 2px 8px">Nachgetragenes Turnier${ib('noTime')}</div>` + h;
-  h += `<div class="card"><div class="row"><button class="sbtn pri" data-a="lvMove" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Level zurück">‹</button>
-    <div class="grow" style="text-align:center"><div class="mu">Level ${i + 1} von ${t.levels.length} · ${L.min} min</div><b style="font-size:19px">${lvTxt(t, i)}</b>${t.levels[i + 1] ? `<div class="mu">Nächstes: ${lvTxt(t, i + 1)}</div>` : ''}</div>
-    <button class="sbtn pri" data-a="lvMove" data-d="1" ${i >= t.levels.length - 1 ? 'disabled' : ''} aria-label="Nächstes Level">›</button></div>
+  const tOn = timerOn(s), brk = tOn && clk(s).brk;
+  const nxt = brk ? (t.levels[i + 1] ? `Danach Level ${i + 2}: ${lvTxt(t, i + 1)}` : '') : (tOn || !s.noTime) && brkAfter(t, i) ? `Danach Pause ${t.breaks.min} min` : t.levels[i + 1] ? `Nächstes: ${lvTxt(t, i + 1)}` : '';
+  h += `<div class="card"><div class="row"><button class="sbtn pri" data-a="lvMove" data-d="-1" ${i === 0 && !brk ? 'disabled' : ''} aria-label="Level zurück">‹</button>
+    <div class="grow" style="text-align:center">${brk ? `<div class="mu">Nach Level ${i + 1}</div><b style="font-size:19px">☕ Pause ${t.breaks.min} min</b>` : `<div class="mu">Level ${i + 1} von ${t.levels.length} · ${L.min} min</div><b style="font-size:19px">${lvTxt(t, i)}</b>`}${nxt ? `<div class="mu">${nxt}</div>` : ''}</div>
+    <button class="sbtn pri" data-a="lvMove" data-d="1" ${i >= t.levels.length - 1 && !brk ? 'disabled' : ''} aria-label="Nächstes Level">›</button></div>${tOn ? clockHtml(s) : ''}
     <div class="mu" style="margin-top:8px;text-align:center">Ø Stack ${fmtP(avg)}${L.bb ? ` (${Math.round(avg / L.bb)} BB)` : ''} · ${t.rebuy.on ? (rebuyOpen(s) ? `Rebuys bis Ende Level ${t.rebuy.until}` : 'Rebuy-Phase vorbei') : 'ohne Rebuys'}</div></div>`;
   if (pz) h += `<div class="banner" style="cursor:default"><div class="row"><span class="grow">⏸ <b>Pause</b> seit ${fTime(pz.from)}${ib('pause')}</span><button class="btn pri" data-a="resume">▶ Fortsetzen</button></div></div>`;
   if (act.length === 1 && s.players.length > 1) h += `<button class="btn pri block big" data-a="tourFinish">🏆 ${esc(mName(act[0].memberId))} gewinnt: Turnier abschliessen</button>`;
@@ -457,7 +599,7 @@ function tourLiveHtml(s) {
         <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
     });
   }
-  if (!s.noTime && !pz) h += `<button class="btn block" data-a="pause">⏸ Pause</button>`;
+  if (!s.noTime && !pz && !tOn) h += `<button class="btn block" data-a="pause">⏸ Pause</button>`;
   h += logHtml(s, false);
   return h;
 }
@@ -649,6 +791,7 @@ function render() {
   $('backBtn').style.visibility = stack.length > 1 ? 'visible' : 'hidden';
   $('menuBtn').style.visibility = r.menu ? 'visible' : 'hidden';
   $('app').innerHTML = r.html;
+  bigRender();
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === stack[0].v));
   measure();
 }
@@ -895,6 +1038,10 @@ function logHtml(s, collapsed) {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">📶 Level ${e.lv + 1}${isTour(s) ? ': ' + lvTxt(s.tour, e.lv) : ''}</span></div>`;
       return;
     }
+    if (e.type === 'break') {
+      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">☕ Pause nach Level ${e.lv + 1}${e.min ? ` (${e.min} min)` : ''}</span></div>`;
+      return;
+    }
     if (e.type === 'bust') {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · raus${e.by ? `, rausgeworfen von ${esc(mName(e.by))}` : ''}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
       return;
@@ -1030,11 +1177,13 @@ const HELP = {
   tour: 'Turnier: Alle zahlen denselben Einsatz und erhalten gleich viele Punkte-Chips. Gespielt wird, bis einer alle Chips hat. Das Preisgeld richtet sich nach dem Platz. Ist der Turniermodus eingeschaltet, kann beim neuen Abend «Turnier» gewählt werden. Die Werte hier sind Standardwerte; jedes Turnier speichert eine Kopie, die unter ⋯ → Turniereinstellungen angepasst werden kann.',
   fee: 'Einsatz (Buy-in): Betrag in CHF, den jeder zum Start bezahlt. Ein Rebuy kostet gleich viel. Alle Einsätze zusammen ergeben den Preispool.',
   tourChips: 'Punkte-Chips pro Spieler. Sie haben im Turnier keinen Geldwert. Die Summe ist der Startstack (z. B. 10\'000). Jede Farbe nur einmal.',
-  levels: 'Level: Abschnitt mit festen Blinds. Small Blind und Big Blind sind Pflichteinsätze der zwei Spieler links vom Dealer. Min. = geplante Dauer des Levels. Das Level wird im Turnier mit ‹ und › gewechselt.',
+  levels: 'Level: Abschnitt mit festen Blinds. Small Blind und Big Blind sind Pflichteinsätze der zwei Spieler links vom Dealer. Min. = geplante Dauer des Levels. Mit Timer wechselt das Level automatisch, sonst mit ‹ und ›. ‹ › geht immer, auch mit Timer.',
   ante: 'Ante: zusätzlicher Pflichteinsatz, damit der Pot grösser wird. Big-Blind-Ante: nur der Spieler auf dem Big Blind zahlt, und zwar einen Big Blind für den ganzen Tisch. Klassisch: jeder Spieler zahlt rund ein Achtel des Big Blinds.',
   rebuy: 'Rebuy: Wer ausgeschieden ist, kauft sich für den Einsatz erneut ein und erhält einen neuen Startstack. Nur bis Ende des eingestellten Levels (Rebuy-Phase).',
   payout: 'Auszahlungsschema: Verteilung des Preispools auf die Plätze. Beträge werden auf ganze Franken abgerundet, der Rest geht an Platz 1. Fest: eigene Prozente, die zusammen 100 ergeben.',
   ko: 'Knockout: Ein Spieler wirft einen anderen raus. Zählt für Knockout-König, Duelle und Rekorde.',
+  breaks: 'Pausen-Level: geplante Pause nach den angegebenen Levels. Der Timer zählt die Pause herunter und startet danach das nächste Level. Gut für Color-up (kleine Chips gegen grosse tauschen).',
+  timer: 'Blind-Timer: zählt die Restzeit des Levels herunter und schaltet automatisch weiter. ⏸ hält den Timer an (zählt als Pause). −1 / +1 min korrigiert die Restzeit, ↺ startet sie neu, ⛶ zeigt eine Grossanzeige für den Tisch. Ton und Bildschirm-wach funktionieren nur, solange die App offen und im Vordergrund ist. iOS gibt den Ton erst nach einer Berührung frei.',
   pool: 'Preispool: alle Einsätze und Rebuys. Er wird am Schluss nach dem Auszahlungsschema verteilt.',
   kind: 'Filter für die ganze Statistik. Cash Game und Turniere lassen sich in CHF zusammenzählen, CHF/h und Zeit bis Rebuy gelten nur für Cash Games.',
   tourStats: 'ITM (In the Money): Anteil Turniere mit Preisgeld. Bubble: Platz direkt hinter den bezahlten Plätzen. Ø Platz: durchschnittliche Platzierung.',
@@ -1797,7 +1946,7 @@ const A = {
     const s = { id: uid(), groupId: g.id, start, end: null, status: 'open', players: sortIds([...M.sel]).map(id => ({ memberId: id, end: null })), events: [] };
     if (ns.mode === 'tour') {
       s.mode = 'turnier';
-      s.tour = JSON.parse(JSON.stringify(g.tour)); delete s.tour.on; s.tour.level = 0;
+      s.tour = JSON.parse(JSON.stringify(g.tour)); delete s.tour.on; s.tour.level = 0; s.tour.clock = { t: Math.abs(Date.now() - s.start) < 120000 ? Date.now() : s.start, brk: false };
     } else { s.blinds = { sb: g.sb, bb: g.bb }; s.chips = g.chips.map(c => ({ ...c })); }
     if (ns.loc) s.location = ns.loc;
     if (past) s.noTime = true;
@@ -1966,10 +2115,10 @@ const A = {
     toast(`${mName(m)}: Rebuy ${chf(s.tour.fee)}`, 'Rückgängig', () => { s.events = s.events.filter(x => x !== e); pl.out = was; save(); render(); });
   },
   lvMove(el) {
-    const s = S(cur().id), t = s.tour, open = rebuyOpen(s);
-    const n = Math.max(0, Math.min(t.levels.length - 1, tLv(s) + Number(el.dataset.d)));
-    if (n === tLv(s)) return;
-    t.level = n; s.events.push({ id: uid(), t: Date.now(), type: 'level', lv: n });
+    const s = S(cur().id), t = s.tour, open = rebuyOpen(s), d = Number(el.dataset.d), brk = timerOn(s) && clk(s).brk;
+    const n = Math.max(0, Math.min(t.levels.length - 1, brk ? (d > 0 ? tLv(s) + 1 : tLv(s)) : tLv(s) + d));
+    if (n === tLv(s) && !brk) return;
+    t.level = n; t.clock = { t: Date.now(), brk: false }; s.events.push({ id: uid(), t: Date.now(), type: 'level', lv: n });
     save(); render();
     toast(open && !rebuyOpen(s) ? `Level ${n + 1}: Rebuy-Phase beendet` : `Level ${n + 1}: ${lvTxt(t, n)}`);
   },
@@ -1985,6 +2134,15 @@ const A = {
     if (t.level != null) t.level = Math.min(t.level, t.levels.length - 1);
     save(); render();
   },
+  clkAdj(el) {
+    const s = S(cur().id); if (!timerOn(s)) return;
+    const d = Number(el.dataset.d), c = clk(s);
+    if (d === 0) { if (!confirm('Restzeit dieses Abschnitts neu starten?')) return; c.t = Date.now(); }
+    else c.t = Math.min(Date.now(), c.t + d * 60000);
+    save(); render();
+  },
+  bigOpen() { const b = $('big'); b.dataset.s = cur().id; b.classList.remove('hidden'); bigRender(); },
+  bigClose() { bigClose(); },
   tourSet() { closeModal(); go({ v: 'tourset', id: cur().id }); },
   tourFinish() {
     const s = S(cur().id), st = sessStats(s), act = s.players.filter(p => !p.out);
@@ -2065,7 +2223,7 @@ const A = {
     const s = S(cur().id);
     const lv = document.querySelector('[data-f=tLoc]').value.trim();
     if (lv) s.location = lv; else delete s.location;
-    const all = f => { s.events.forEach(e => e.t = f(e.t)); s.players.forEach(p => { if (p.joined) p.joined = f(p.joined); if (p.left) p.left = f(p.left); if (p.out) p.out = f(p.out); }); (s.pauses || []).forEach(p => { p.from = f(p.from); if (p.to) p.to = f(p.to); }); };
+    const all = f => { s.events.forEach(e => e.t = f(e.t)); s.players.forEach(p => { if (p.joined) p.joined = f(p.joined); if (p.left) p.left = f(p.left); if (p.out) p.out = f(p.out); }); (s.pauses || []).forEach(p => { p.from = f(p.from); if (p.to) p.to = f(p.to); }); if (s.tour && s.tour.clock) s.tour.clock.t = f(s.tour.clock.t); };
     if (s.noTime) {
       const dv = document.querySelector('[data-f=tDate]').value;
       const st = dv ? new Date(dv + 'T20:00').getTime() : NaN;
@@ -2193,12 +2351,13 @@ $('importFile').addEventListener('change', async ev => {
     if (!Array.isArray(d.members) || !Array.isArray(d.groups) || !Array.isArray(d.sessions)) throw new Error('Keine gültige Pokerrunde-Sicherung.');
     if (!confirm(`Backup mit ${d.members.length} Mitgliedern, ${d.groups.length} Gruppen und ${d.sessions.length} Abenden importieren? Die aktuellen Daten werden überschrieben.`)) return;
     D = { members: d.members, groups: d.groups, sessions: d.sessions };
-    D.groups.forEach(groupDefaults);
+    D.groups.forEach(groupDefaults); normSessions();
     await save(); setTab('data'); toast('Backup importiert');
   } catch (e) { alert('Import fehlgeschlagen: ' + e.message); }
 });
 
 document.addEventListener('click', ev => {
+  audioUnlock();
   if (ev.target === $('modal')) return closeModal();
   const el = ev.target.closest('[data-a]'); if (!el) return;
   const fn = A[el.dataset.a]; if (fn) fn(el);
@@ -2238,6 +2397,17 @@ document.addEventListener('change', ev => {
       t.payout.fix = nums; el.value = nums.join(' / ');
     }
     else if (k === 'ko') t.ko = el.checked;
+    else if (k === 'brkOn') { t.breaks.on = el.checked; re = true; }
+    else if (k === 'brkAfter') {
+      const nums = el.value.split(/[^\d]+/).filter(Boolean).map(Number);
+      if (nums.some(x => !(x >= 1))) return bad('Ungültige Levels.', t.breaks.after.join(', '));
+      t.breaks.after = [...new Set(nums)].sort((a, b) => a - b); el.value = t.breaks.after.join(', ');
+    }
+    else if (k === 'brkMin') { const v = int(el.value, 1); if (v == null) return bad('Ungültige Dauer.', t.breaks.min); t.breaks.min = v; }
+    else if (k === 'timerOn') { t.timer.on = el.checked; re = true; if (cur().v === 'tourset') t.clock = { t: Date.now(), brk: false }; }
+    else if (k === 'sound') { t.timer.sound = el.checked; if (el.checked) { audioUnlock(); beep(1, 0.2); } }
+    else if (k === 'warn') { const v = int(el.value, 0); if (v == null) return bad('Ungültiger Wert.', t.timer.warn); t.timer.warn = v; }
+    else if (k === 'wake') t.timer.wake = el.checked;
     save(); if (re) render(); return;
   }
   if (el.dataset.g || el.dataset.c) {
@@ -2295,6 +2465,9 @@ setInterval(() => {
   const d = document.querySelector('[data-dur]'); if (d) d.textContent = fDur(sessStats(s).dur);
 }, 30000);
 
+setInterval(timerLoop, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) timerLoop(); });
+
 window.addEventListener('resize', measure);
 window.addEventListener('orientationchange', () => setTimeout(measure, 300));
 window.addEventListener('pageshow', measure);
@@ -2306,7 +2479,7 @@ if (window.ResizeObserver) { const ro = new ResizeObserver(measure); ro.observe(
 (async function init() {
   try {
     const d = await Storage.get('data'); if (d) D = d;
-    D.groups.forEach(groupDefaults);
+    D.groups.forEach(groupDefaults); normSessions();
     const m = await Storage.get('meta'); if (m) META = m;
   } catch (e) { toast('Speicher nicht verfügbar: ' + e); }
   render();
