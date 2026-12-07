@@ -138,6 +138,10 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 .cnt{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:8px}
 .cntc{margin:0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;color:var(--mu)}
 .cntc input{text-align:center;padding:8px 2px;margin:0}
+.sbtn.neg{background:#b91c1c}.sbtn:disabled{opacity:.35}
+.lvrow{display:grid;grid-template-columns:44px 1fr 1fr 56px 30px;gap:6px;align-items:center;margin:6px 0}
+.lvrow input{padding:8px;margin:0;text-align:right}
+.lvrow.chhead span:nth-child(n+2){text-align:right}
 .note{font-size:12px;color:var(--mu);margin:6px 2px}
 td.pl{color:var(--pri);font-weight:600}
 </style>
@@ -159,7 +163,7 @@ td.pl{color:var(--pri);font-weight:600}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '1.21';
+const APP_VERSION = '1.22';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -261,6 +265,7 @@ function groupDefaults(g) {
   if (g.sb == null) g.sb = 10;
   if (g.bb == null) g.bb = 20;
   g.chips = Array.isArray(g.chips) ? normChips(g.chips) : DEFAULT_CHIPS();
+  g.tour = tourDefaults(g.tour);
   return g;
 }
 function chipSvg(key, size) {
@@ -282,6 +287,205 @@ function chipTable(chips, n, buyIn) {
   return h;
 }
 function locOf(s) { return s.location ? ' · ' + esc(s.location) : ''; }
+
+/* ---------- Turnier ---------- */
+const isTour = s => !!s && s.mode === 'turnier';
+const fmtP = n => Math.round(n || 0).toLocaleString('de-CH');
+const nice = x => x >= 100 ? Math.round(x / 25) * 25 : x >= 10 ? Math.round(x / 5) * 5 : Math.max(1, Math.round(x));
+const TOUR_LEVELS = [[25, 50], [50, 100], [75, 150], [100, 200], [150, 300], [200, 400], [300, 600], [400, 800], [500, 1000], [700, 1400], [1000, 2000], [1500, 3000]];
+const DEFAULT_TOUR = () => ({
+  on: false, fee: 2000,
+  chips: [mkChip('blau', 25, 8), mkChip('rot', 100, 8), mkChip('weiss', 500, 4), mkChip('gruen', 1000, 3), mkChip('schwarz', 2000, 2)],
+  levels: TOUR_LEVELS.map(([sb, bb]) => ({ sb, bb, min: 20 })),
+  ante: { on: true, type: 'bb', from: 4 },
+  rebuy: { on: true, until: 4, max: 0 },
+  payout: { mode: 'auto', fix: [50, 30, 20] },
+  ko: true
+});
+function tourDefaults(t) {
+  const d = DEFAULT_TOUR();
+  t = t && typeof t === 'object' ? t : {};
+  if (t.on == null) t.on = false;
+  if (t.fee == null) t.fee = d.fee;
+  t.chips = Array.isArray(t.chips) ? normChips(t.chips) : d.chips;
+  if (!Array.isArray(t.levels) || !t.levels.length) t.levels = d.levels;
+  t.ante = Object.assign(d.ante, t.ante || {});
+  t.rebuy = Object.assign(d.rebuy, t.rebuy || {});
+  t.payout = Object.assign(d.payout, t.payout || {});
+  if (t.ko == null) t.ko = true;
+  return t;
+}
+const tStack = t => chipSum(t.chips);
+const tLv = s => Math.max(0, Math.min(s.tour.level || 0, s.tour.levels.length - 1));
+const buyAmt = s => isTour(s) ? s.tour.fee : G(s.groupId).buyIn;
+function anteOf(t, i) {
+  const L = t.levels[i];
+  if (!L || !t.ante.on || i + 1 < t.ante.from) return 0;
+  return t.ante.type === 'all' ? nice(L.bb / 8) : L.bb;
+}
+function lvTxt(t, i) {
+  const L = t.levels[i]; if (!L) return '';
+  const a = anteOf(t, i);
+  return `${fmtP(L.sb)} / ${fmtP(L.bb)}${a ? ` · Ante ${fmtP(a)}${t.ante.type === 'all' ? ' (alle)' : ' (BB)'}` : ''}`;
+}
+const rebuyOpen = s => !!s.tour.rebuy.on && tLv(s) + 1 <= s.tour.rebuy.until;
+function canRebuy(s, st, m) {
+  if (!rebuyOpen(s) || !st.map[m]) return false;
+  const mx = s.tour.rebuy.max;
+  return !mx || st.map[m].rebuys < mx;
+}
+function payoutPct(t, n) {
+  let p = t.payout.mode === 'fix' && t.payout.fix.length ? t.payout.fix.slice() : n <= 5 ? [100] : n <= 8 ? [65, 35] : n <= 15 ? [50, 30, 20] : [45, 27, 17, 11];
+  p = p.slice(0, Math.max(1, n));
+  const sum = p.reduce((a, b) => a + b, 0) || 1;
+  return p.map(x => x * 100 / sum);
+}
+// Preisgeld in ganzen Franken, Rundungsrest an Platz 1
+function prizes(pool, pcts) {
+  const out = pcts.map(p => Math.floor(pool * p / 10000) * 100);
+  out[0] += pool - out.reduce((a, b) => a + b, 0);
+  return out;
+}
+const payTxt = (t, n) => payoutPct(t, n).map(x => Math.round(x)).join(' / ') + ' %';
+// Rangfolge: abgeschlossen nach Platz, sonst wer noch drin ist zuerst, dann später ausgeschieden vor früher
+function tourOrder(s) {
+  const k = p => p.out || 9e15;
+  return s.players.slice().sort((a, b) => (a.place && b.place) ? a.place - b.place : k(b) - k(a));
+}
+// Wer hat den Spieler zuletzt rausgeworfen?
+function bustBy(s, m) {
+  let by = null, bt = -1;
+  s.events.forEach(e => {
+    let w = null;
+    if (e.type === 'bust' && e.memberId === m) w = e.by || null;
+    else if (e.type === 'allin' && e.won && e.oppBust && e.opp === m) w = e.memberId;
+    else if (e.type === 'allin' && !e.won && e.bust !== false && e.memberId === m) w = e.opp || null;
+    else return;
+    if (e.t >= bt) { bt = e.t; by = w; }
+  });
+  return by;
+}
+function bustVictim(e) {
+  if (e.type === 'bust') return e.memberId;
+  if (e.type === 'allin' && e.won && e.oppBust) return e.opp;
+  if (e.type === 'allin' && !e.won && e.bust !== false) return e.memberId;
+  return null;
+}
+function bustToast(s, m, undo) {
+  if (canRebuy(s, sessStats(s), m)) toast(`${mName(m)} ist raus`, '+ Rebuy', () => A.tRebuy({ dataset: { m } }));
+  else toast(`${mName(m)} ist raus`, 'Rückgängig', () => { undo(); save(); render(); });
+}
+function tourChipTable(t, n) {
+  const sum = tStack(t), cnt = t.chips.reduce((a, c) => a + c.count, 0);
+  let h = `<div class="card tw"><table><tr><th>Chip</th><th>Punkte</th><th>pro Spieler</th><th>gesamt</th></tr>`;
+  t.chips.forEach(c => { h += `<tr><td>${chipLbl(c)}</td><td>${fmtP(c.value)}</td><td>${c.count} Stk</td><td>${c.count * n} Stk</td></tr>`; });
+  return h + `<tr><td><b>Total</b></td><td></td><td><b>${cnt} Stk</b></td><td><b>${cnt * n} Stk</b></td></tr>
+    <tr><td><b>Startstack</b></td><td></td><td><b>${fmtP(sum)}</b></td><td><b>${fmtP(sum * n)}</b></td></tr></table></div>`;
+}
+function tourObj() {
+  const c = cur();
+  if (c.v === 'group') { const g = G(c.id); return g ? groupDefaults(g).tour : null; }
+  if (c.v === 'tourset') { const s = S(c.id); return s ? s.tour : null; }
+  return null;
+}
+function tourSettingsHtml(t, isGroup) {
+  const tg = (k, on, label) => `<label class="chk"><input type="checkbox" data-ts="${k}" ${on ? 'checked' : ''}> ${label}</label>`;
+  let h = '';
+  if (isGroup) {
+    h += `<h3>Turnier${ib('tour')}</h3><div class="card">${tg('on', t.on, 'Turniermodus in dieser Gruppe')}</div>`;
+    if (!t.on) return h;
+    h += `<h3>Einsatz${ib('fee')}</h3><div class="card"><label>Einsatz pro Spieler und Rebuy (CHF)<input inputmode="decimal" data-ts="fee" value="${amtIn(t.fee)}"></label></div>`;
+    h += `<h3>Turnierchips (Punkte)${ib('tourChips')}</h3><div class="card"><div class="chrow chhead"><span>Chip</span><span></span><span>Punkte</span><span>Anzahl</span><span></span></div>`;
+    t.chips.forEach((c, i) => {
+      h += `<div class="chrow"><button class="chipbtn" data-a="chipPick" data-set="tour" data-i="${i}" aria-label="Farbe wählen">${chipSvg(c.color, 38)}</button><span class="chipname">${esc(c.name)}</span>
+        <input inputmode="numeric" data-c="value" data-set="tour" data-i="${i}" value="${c.value}"><input inputmode="numeric" data-c="count" data-set="tour" data-i="${i}" value="${c.count}">
+        <button class="ibtn" data-a="chipDel" data-set="tour" data-i="${i}" aria-label="Chip löschen">✕</button></div>`;
+    });
+    h += `<div class="row" style="margin-top:8px"><span class="grow">Startstack pro Spieler</span><b>${fmtP(tStack(t))}</b></div>
+      <button class="btn block" data-a="chipAdd" data-set="tour">+ Chip hinzufügen</button></div>`;
+  }
+  h += `<h3>Blindstruktur${ib('levels')}</h3><div class="card"><div class="lvrow chhead"><span>Level</span><span>Small Blind</span><span>Big Blind</span><span>Min.</span><span></span></div>`;
+  t.levels.forEach((L, i) => {
+    h += `<div class="lvrow"><b>${i + 1}</b><input inputmode="numeric" data-ts="sb" data-i="${i}" value="${L.sb}"><input inputmode="numeric" data-ts="bb" data-i="${i}" value="${L.bb}"><input inputmode="numeric" data-ts="min" data-i="${i}" value="${L.min}">
+      <button class="ibtn" data-a="lvDel" data-i="${i}" aria-label="Level löschen">✕</button></div>`;
+  });
+  h += `<button class="btn block" data-a="lvAdd">+ Level hinzufügen</button></div>`;
+  h += `<h3>Ante${ib('ante')}</h3><div class="card">${tg('anteOn', t.ante.on, 'Ante spielen')}`;
+  if (t.ante.on) h += `<label>Art<select data-ts="anteType"><option value="bb" ${t.ante.type === 'bb' ? 'selected' : ''}>Big-Blind-Ante (BB zahlt für alle)</option><option value="all" ${t.ante.type === 'all' ? 'selected' : ''}>Klassisch (jeder zahlt)</option></select></label>
+    <label>Ab Level<input inputmode="numeric" data-ts="anteFrom" value="${t.ante.from}"></label>
+    <div class="mu">Höhe: Big-Blind-Ante = Big Blind; klassisch = rund ein Achtel des Big Blinds.</div>`;
+  h += `</div><h3>Rebuys${ib('rebuy')}</h3><div class="card">${tg('rebuyOn', t.rebuy.on, 'Rebuys erlaubt')}`;
+  if (t.rebuy.on) h += `<label>Bis Ende Level<input inputmode="numeric" data-ts="rebuyUntil" value="${t.rebuy.until}"></label>
+    <label>Rebuys pro Spieler höchstens (leer = unbegrenzt)<input inputmode="numeric" data-ts="rebuyMax" value="${t.rebuy.max || ''}" placeholder="unbegrenzt"></label>`;
+  h += `</div><h3>Auszahlung${ib('payout')}</h3><div class="card"><label>Schema<select data-ts="payMode"><option value="auto" ${t.payout.mode !== 'fix' ? 'selected' : ''}>Automatisch nach Spielerzahl</option><option value="fix" ${t.payout.mode === 'fix' ? 'selected' : ''}>Fest</option></select></label>`;
+  h += t.payout.mode === 'fix'
+    ? `<label>Prozente pro Platz (z. B. 50 / 30 / 20)<input type="text" data-ts="payFix" value="${t.payout.fix.join(' / ')}" autocomplete="off"></label>`
+    : `<div class="mu">Bis 5 Spieler: 100 %. 6–8: 65 / 35 %. 9–15: 50 / 30 / 20 %. Ab 16: 45 / 27 / 17 / 11 %.</div>`;
+  h += `</div><h3>Knockouts${ib('ko')}</h3><div class="card">${tg('ko', t.ko, 'Beim Ausscheiden fragen, wer rausgeworfen hat')}</div>`;
+  return h;
+}
+
+function tourLiveHtml(s) {
+  const t = s.tour, st = sessStats(s), i = tLv(s), L = t.levels[i];
+  const order = tourOrder(s), act = order.filter(p => !p.out), out = order.filter(p => p.out);
+  const buys = st.players.reduce((a, p) => a + p.buys.length, 0);
+  const avg = act.length ? tStack(t) * buys / act.length : 0;
+  const ko = nightKo(s, st), pz = (s.pauses || []).find(p => !p.to);
+  let h = sessSub(s) + `<div class="sum" data-host><div><div class="mu">Level</div><b>${i + 1}</b></div><div><div class="mu">Preispool${ib('pool')}</div><b class="num">${NF.format(st.pot / 100)}</b></div>${s.noTime ? '' : `<div><div class="mu">Dauer</div><b data-dur>${fDur(st.dur)}</b></div>`}<div><div class="mu">Spieler</div><b>${act.length}<span class="mu">/${s.players.length}</span></b></div></div>`;
+  if (s.noTime) h = `<div class="mu" style="margin:0 2px 8px">Nachgetragenes Turnier${ib('noTime')}</div>` + h;
+  h += `<div class="card"><div class="row"><button class="sbtn pri" data-a="lvMove" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Level zurück">‹</button>
+    <div class="grow" style="text-align:center"><div class="mu">Level ${i + 1} von ${t.levels.length} · ${L.min} min</div><b style="font-size:19px">${lvTxt(t, i)}</b>${t.levels[i + 1] ? `<div class="mu">Nächstes: ${lvTxt(t, i + 1)}</div>` : ''}</div>
+    <button class="sbtn pri" data-a="lvMove" data-d="1" ${i >= t.levels.length - 1 ? 'disabled' : ''} aria-label="Nächstes Level">›</button></div>
+    <div class="mu" style="margin-top:8px;text-align:center">Ø Stack ${fmtP(avg)}${L.bb ? ` (${Math.round(avg / L.bb)} BB)` : ''} · ${t.rebuy.on ? (rebuyOpen(s) ? `Rebuys bis Ende Level ${t.rebuy.until}` : 'Rebuy-Phase vorbei') : 'ohne Rebuys'}</div></div>`;
+  if (pz) h += `<div class="banner" style="cursor:default"><div class="row"><span class="grow">⏸ <b>Pause</b> seit ${fTime(pz.from)}${ib('pause')}</span><button class="btn pri" data-a="resume">▶ Fortsetzen</button></div></div>`;
+  if (act.length === 1 && s.players.length > 1) h += `<button class="btn pri block big" data-a="tourFinish">🏆 ${esc(mName(act[0].memberId))} gewinnt: Turnier abschliessen</button>`;
+  act.forEach(pl => {
+    const p = st.map[pl.memberId];
+    h += `<div class="card pc"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}${pl.joined && !s.noTime ? ` <span class="badge">ab ${fTime(pl.joined)}</span>` : ''}</div>
+      <div class="mu">${p.buys.length}× · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO` : ''}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
+      ${act.length > 1 ? `<button class="sbtn neg" data-a="bust" data-m="${p.id}">Raus</button><button class="sbtn warn" data-a="allin" data-m="${p.id}">All-in</button>` : ''}
+      <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
+  });
+  h += `<button class="btn block" data-a="addPlayers">+ Spieler stösst dazu</button>`;
+  if (out.length) {
+    h += `<h3>Ausgeschieden</h3>`;
+    out.forEach(pl => {
+      const p = st.map[pl.memberId], by = bustBy(s, p.id), place = order.indexOf(pl) + 1;
+      h += `<div class="card gone"><div class="row"><div class="grow"><div class="ttl">${place}. ${esc(mName(p.id))}${s.noTime ? '' : ` <span class="badge">${fTime(pl.out)}</span>`}</div>
+        <div class="mu">${p.buys.length}× · ${NF.format(p.buy / 100)}${by ? ` · raus durch ${esc(mName(by))}` : ''}${ko[p.id] ? ` · ${ko[p.id]} KO` : ''}</div></div>
+        ${canRebuy(s, st, p.id) ? `<button class="sbtn pri" data-a="tRebuy" data-m="${p.id}">Rebuy</button>` : ''}
+        <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
+    });
+  }
+  if (!s.noTime && !pz) h += `<button class="btn block" data-a="pause">⏸ Pause</button>`;
+  h += logHtml(s, false);
+  return h;
+}
+
+function tourResultHtml(s) {
+  const t = s.tour, st = sessStats(s), order = tourOrder(s), ko = nightKo(s, st);
+  const medal = ['🥇', '🥈', '🥉'];
+  let h = sessSub(s) + `<div class="tiles">${tile('Preispool', chf(st.pot))}${st.dur == null ? tile('Spieler', st.players.length) : tile('Dauer' + (st.pause >= 60000 ? ' ohne Pausen' : ''), fDur(st.dur))}</div>`;
+  if (s.noTime) h += `<div class="mu" style="margin:0 2px 8px">Nachgetragenes Turnier${ib('noTime')}</div>`;
+  h += `<div class="mu" style="margin:0 2px 8px">${st.players.length} Spieler · bis Level ${tLv(s) + 1} · Auszahlung ${payTxt(t, st.players.length)}</div>`;
+  h += `<h3>Resultat</h3><div class="card tw"><table><tr><th>Spieler</th><th>Platz</th><th>Einsätze</th><th>Preisgeld</th><th>Netto</th><th>KOs</th></tr>`;
+  order.forEach(pl => {
+    const p = st.map[pl.memberId], pc = pl.place;
+    h += `<tr><td>${pc && pc <= 3 && p.end > 0 ? medal[pc - 1] + ' ' : ''}${esc(mName(p.id))}</td><td>${pc ? pc + '.' : '–'}</td><td>${NF.format(p.buy / 100)}</td><td>${p.end ? NF.format(p.end / 100) : '–'}</td><td class="${cls(p.net)}"><b>${p.net == null ? '–' : sgn(p.net)}</b></td><td>${ko[p.id] || 0}</td></tr>`;
+  });
+  h += `</table></div>`;
+  const tx = settleTx(st.players.map(p => ({ id: p.id, net: p.net || 0 })));
+  h += `<h3>Ausgleich${ib('settle')}</h3><div class="card list">`;
+  h += tx.length ? tx.map(x => `<div class="li"><span class="grow">${esc(mName(x.from))} → <b>${esc(mName(x.to))}</b></span><span class="num">${chf(x.v)}</span></div>`).join('') : `<div class="li mu">Kein Ausgleich nötig.</div>`;
+  h += `</div>`;
+  const tt = nightTitles(st);
+  if (tt) h += `<h3>Titel des Turniers<button class="ib" data-a="titleInfo" data-k="night" aria-label="Erklärung">ⓘ</button></h3><div class="card list">${tt}</div>`;
+  h += `<button class="btn pri block big" data-a="shareImg">🖼️ Als Bild teilen (WhatsApp)</button>`;
+  h += `<button class="btn block" data-a="exportPdf">📄 Als PDF exportieren</button>`;
+  h += `<button class="btn block" data-a="reopen">Turnier wieder öffnen</button>`;
+  h += logHtml(s, true);
+  return h;
+}
 
 /* ---------- Berechnungen ---------- */
 function pausedMs(s, a, b) {
@@ -361,31 +565,42 @@ function nightTitles(st) {
   return nightTitlesData(st).map(x => `<div class="li"><span class="ico">${x.icon}</span><span class="grow"><b>${esc(x.name)}</b><div class="mu">${esc(x.who)}</div></span><span class="num">${x.val}</span></div>`).join('');
 }
 
-function groupStats(g, until) {
-  return statsOf(D.sessions.filter(s => s.groupId === g.id && s.status === 'closed' && (until == null || s.start <= until)));
+const kindOk = (s, kind) => !kind || kind === 'all' || (kind === 'tour') === isTour(s);
+function groupStats(g, until, kind) {
+  return statsOf(D.sessions.filter(s => s.groupId === g.id && s.status === 'closed' && (until == null || s.start <= until) && kindOk(s, kind)));
 }
 function statsOf(list) {
   const ss = list.slice().sort((a, b) => a.start - b.start);
   const P = {}, beats = {}, cum = {}, series = [];
-  const get = id => P[id] || (P[id] = { id, nights: 0, nets: [], total: 0, buy: 0, rebuys: 0, allins: 0, allinWins: 0, hours: 0, timedNet: 0, ttr: [], ko: 0, wins: 0 });
+  const get = id => P[id] || (P[id] = { id, nights: 0, nets: [], total: 0, buy: 0, rebuys: 0, allins: 0, allinWins: 0, hours: 0, timedNet: 0, ttr: [], ko: 0, wins: 0, tours: 0, tWins: 0, itm: 0, bubble: 0, tPlaces: [] });
   let durSum = 0, durN = 0, plSum = 0, potSum = 0;
+  let tours = 0;
+  const bump = (w, l) => { (beats[w] || (beats[w] = {}))[l] = ((beats[w] || {})[l] || 0) + 1; };
   ss.forEach(s => {
-    const st = sessStats(s);
+    const st = sessStats(s), tr = isTour(s);
+    if (tr) tours++;
+    const paid = tr ? s.players.filter(p => p.end > 0).length : 0;
     if (st.dur != null) { durSum += st.dur; durN++; }
     plSum += st.players.length; potSum += st.pot;
     st.players.forEach(p => {
       const q = get(p.id), net = p.net ?? 0;
       q.nights++; q.nets.push(net); q.total += net; q.buy += p.buy; q.rebuys += p.rebuys;
-      q.allins += p.allins; q.allinWins += p.allinWins; q.hours += p.hours;
-      if (p.ttr != null) q.ttr.push(p.ttr);
+      q.allins += p.allins; q.allinWins += p.allinWins;
+      if (!tr) { q.hours += p.hours; if (p.ttr != null) q.ttr.push(p.ttr); if (!s.noTime) q.timedNet += net; }
       if (net > 0) q.wins++;
-      if (!s.noTime) q.timedNet += net;
+      if (tr) {
+        const pl = s.players.find(x => x.memberId === p.id), pc = pl && pl.place;
+        q.tours++;
+        if (pc) { q.tPlaces.push(pc); if (pc === 1) q.tWins++; if (pc === paid + 1) q.bubble++; }
+        if (p.end > 0) q.itm++;
+      }
       cum[p.id] = (cum[p.id] || 0) + net;
     });
     s.events.forEach(e => {
+      if (e.type === 'bust') { if (e.by && st.map[e.by] && st.map[e.memberId]) { get(e.by).ko++; bump(e.by, e.memberId); } return; }
       if (e.type !== 'allin' || !e.opp || !st.map[e.opp]) return;
       const w = e.won ? e.memberId : e.opp, l = e.won ? e.opp : e.memberId;
-      (beats[w] || (beats[w] = {}))[l] = ((beats[w] || {})[l] || 0) + 1;
+      bump(w, l);
       if (!e.won && e.bust !== false) get(e.opp).ko++;
       if (e.won && e.oppBust) get(e.memberId).ko++;
     });
@@ -408,9 +623,11 @@ function statsOf(list) {
     q.ttrAvg = q.ttr.length ? q.ttr.reduce((a, b) => a + b, 0) / q.ttr.length : null;
     q.perH = q.hours > 0 ? q.timedNet / q.hours : null;
     q.roi = q.buy ? q.total / q.buy : null;
+    q.avgPlace = q.tPlaces.length ? q.tPlaces.reduce((a, b) => a + b, 0) / q.tPlaces.length : null;
+    q.bestPlace = q.tPlaces.length ? Math.min(...q.tPlaces) : null;
   });
   arr.sort((a, b) => b.total - a.total);
-  return { ss, arr, beats, series, durAvg: durN ? durSum / durN : null, plAvg: ss.length ? plSum / ss.length : 0, potAvg: ss.length ? potSum / ss.length : 0 };
+  return { ss, arr, beats, series, tours, durAvg: durN ? durSum / durN : null, plAvg: ss.length ? plSum / ss.length : 0, potAvg: ss.length ? potSum / ss.length : 0 };
 }
 
 /* ---------- Navigation ---------- */
@@ -499,7 +716,13 @@ const VIEWS = {
 
   session(c) {
     const s = S(c.id); if (!s) return null;
-    return { title: fDate(s.start), html: s.status === 'open' ? liveHtml(s) : resultHtml(s), menu: true };
+    const tr = isTour(s);
+    return { title: (tr ? '🏆 ' : '') + fDate(s.start), html: s.status === 'open' ? (tr ? tourLiveHtml(s) : liveHtml(s)) : (tr ? tourResultHtml(s) : resultHtml(s)), menu: true };
+  },
+
+  tourset(c) {
+    const s = S(c.id); if (!s || !isTour(s)) return null;
+    return { title: 'Turniereinstellungen', html: `<div class="note">Gilt nur für dieses Turnier. Die Standardwerte stehen in der Gruppe unter «Einstell.».</div>` + tourSettingsHtml(s.tour, false) };
   },
 
   settle(c) {
@@ -545,7 +768,7 @@ const VIEWS = {
       <button class="btn pri block" data-a="exportJson">Backup exportieren (JSON)</button>
       <button class="btn block" data-a="importJson">Backup importieren</button></div>
       <h3>Bestand</h3><div class="card">${D.members.length} Mitglieder · ${D.groups.length} Gruppen · ${n} Abende</div>
-      <h3>Info${ib('update')}</h3><div class="card"><div>Pokerrunde · Version ${APP_VERSION}</div><div class="mu">Cash Game · offline · ohne Login</div>
+      <h3>Info${ib('update')}</h3><div class="card"><div>Pokerrunde · Version ${APP_VERSION}</div><div class="mu">Cash Game und Turnier · offline · ohne Login</div>
       <button class="btn block" data-a="checkUpdate">Nach Update suchen</button></div>`;
     return { title: 'Daten', html: h };
   }
@@ -558,12 +781,16 @@ function nightsHtml(g) {
   ss.forEach(s => {
     const st = sessStats(s);
     let info = `${s.players.length} Spieler · Pot ${chf(st.pot)}`;
-    if (s.status === 'closed') {
+    if (isTour(s)) {
+      info = `Turnier · ${s.players.length} Spieler · Preispool ${chf(st.pot)}`;
+      const w = s.players.find(p => p.place === 1);
+      if (s.status === 'closed' && w) info += ` · 🥇 ${esc(mName(w.memberId))}`;
+    } else if (s.status === 'closed') {
       const w = best(st.players.filter(p => p.net > 0), p => p.net, 1);
       if (s.noTime) info += ' · nachgetragen';
       if (w.length) info += ` · 🦈 ${esc(w.map(p => mName(p.id)).join(', '))} ${sgn(w[0].net)}`;
     }
-    h += `<div class="card tap" data-a="openSession" data-id="${s.id}"><div class="row"><div class="grow"><div class="ttl">${fDate(s.start)}${locOf(s)}</div><div class="mu">${info}</div></div>
+    h += `<div class="card tap" data-a="openSession" data-id="${s.id}"><div class="row"><div class="grow"><div class="ttl">${isTour(s) ? '🏆 ' : ''}${fDate(s.start)}${locOf(s)}</div><div class="mu">${info}</div></div>
       ${s.status === 'open' ? '<span class="badge live">läuft</span>' : (st.diff !== 0 ? '<span class="badge" style="color:var(--neg)">Differenz</span>' : '')}<span class="chev">›</span></div></div>`;
   });
   return h;
@@ -598,7 +825,8 @@ function groupSettingsHtml(g) {
   });
   h += `<div class="row" style="margin-top:8px"><span class="grow">Summe pro Spieler</span><b data-chipsum class="${sum === g.buyIn ? 'pos' : 'neg'}">${chf(sum)}${sum === g.buyIn ? ' ✓' : ` (Buy-in ${chf(g.buyIn)})`}</b></div>
     <button class="btn block" data-a="chipAdd">+ Chip hinzufügen</button></div>`;
-  h += `<button class="btn block" data-a="exportCsv">Abende als CSV exportieren (Excel)</button>
+  h += tourSettingsHtml(g.tour, true);
+  h += `<h3>Export und Löschen</h3><button class="btn block" data-a="exportCsv">Abende als CSV exportieren (Excel)</button>
     <button class="btn danger block" data-a="delGroup">Gruppe löschen</button>`;
   return h;
 }
@@ -612,7 +840,8 @@ function updateChipSum(g) {
 function sessSub(s) {
   const parts = [];
   if (s.location) parts.push('📍 ' + esc(s.location));
-  if (s.blinds) parts.push(`Blinds ${NF.format(s.blinds.sb / 100)} / ${NF.format(s.blinds.bb / 100)}`);
+  if (isTour(s)) parts.push(`Einsatz ${chf(s.tour.fee)}`, `Startstack ${fmtP(tStack(s.tour))}`);
+  else if (s.blinds) parts.push(`Blinds ${NF.format(s.blinds.sb / 100)} / ${NF.format(s.blinds.bb / 100)}`);
   return parts.length ? `<div class="sub">${parts.join(' · ')}</div>` : '';
 }
 function liveHtml(s) {
@@ -662,11 +891,19 @@ function logHtml(s, collapsed) {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">⏸ Pause ${e.to ? `bis ${fTime(e.to)} (${fDur(e.to - e.t)})` : 'läuft'}</span></div>`;
       return;
     }
+    if (e.type === 'level') {
+      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">📶 Level ${e.lv + 1}${isTour(s) ? ': ' + lvTxt(s.tour, e.lv) : ''}</span></div>`;
+      return;
+    }
+    if (e.type === 'bust') {
+      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · raus${e.by ? `, rausgeworfen von ${esc(mName(e.by))}` : ''}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
+      return;
+    }
     if (e.type === 'join' || e.type === 'leave') {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · ${e.type === 'join' ? 'stösst dazu' : 'geht, ausbezahlt ' + chf(e.amount)}</span></div>`;
       return;
     }
-    const t = e.type === 'buyin' ? `Buy-in ${chf(e.amount)}` : `All-in ${e.won ? 'gewonnen' : e.bust === false ? 'verloren, noch Chips' : 'verloren, raus'}${e.opp ? ` gegen ${esc(mName(e.opp))}` : ''}${e.won && e.oppBust ? ', Gegner raus' : ''}`;
+    const t = e.type === 'buyin' ? `${isTour(s) ? (s.events.filter(x => x.type === 'buyin' && x.memberId === e.memberId && x.t < e.t).length ? 'Rebuy' : 'Einsatz') : 'Buy-in'} ${chf(e.amount)}` : `All-in ${e.won ? 'gewonnen' : e.bust === false ? 'verloren, noch Chips' : 'verloren, raus'}${e.opp ? ` gegen ${esc(mName(e.opp))}` : ''}${e.won && e.oppBust ? ', Gegner raus' : ''}`;
     h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · ${t}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
   });
   h += `</div>`;
@@ -705,11 +942,15 @@ function resultHtml(s) {
 function tile(l, v) { return `<div class="tile"><span class="mu">${l}</span><b class="num">${v}</b></div>`; }
 
 function statsHtml(g, c) {
-  const all = D.sessions.filter(s => s.groupId === g.id && s.status === 'closed').sort((a, b) => b.start - a.start);
+  const closed = D.sessions.filter(s => s.groupId === g.id && s.status === 'closed');
+  const hasT = closed.some(isTour), hasC = closed.some(s => !isTour(s));
+  if (!(hasT && hasC) || !['all', 'cash', 'tour'].includes(c.kind)) c.kind = hasT && hasC ? (c.kind || 'all') : 'all';
+  const all = closed.filter(s => kindOk(s, c.kind)).sort((a, b) => b.start - a.start);
   if (!all.length) return `<div class="empty">Noch keine abgeschlossenen Abende.<br>Statistiken erscheinen, sobald ein Abend abgeschlossen ist.</div>`;
   if (c.until != null && !all.some(s => s.start === c.until)) c.until = null;
-  const X = groupStats(g, c.until);
-  let h = `<label>Statistik bis und mit<select data-f="until">
+  const X = groupStats(g, c.until, c.kind);
+  let h = hasT && hasC ? `<div class="chips">${[['all', 'Alle'], ['cash', 'Cash Game'], ['tour', 'Turniere']].map(([k, l]) => `<button class="chip ${c.kind === k ? 'on' : ''}" data-a="sKind" data-k="${k}">${l}</button>`).join('')}${ib('kind')}</div>` : '';
+  h += `<label>Statistik bis und mit<select data-f="until">
     <option value="">Alle Abende (${all.length})</option>
     ${all.map((s, i) => `<option value="${s.start}" ${c.until === s.start ? 'selected' : ''}>${fDate(s.start)}${s.location ? ' · ' + esc(s.location) : ''}${all.filter(x => fDate(x.start) === fDate(s.start)).length > 1 ? ', ' + fTime(s.start) : ''} (${all.length - i} Abend${all.length - i > 1 ? 'e' : ''})</option>`).join('')}
   </select></label>`;
@@ -732,6 +973,15 @@ function statsHtml(g, c) {
       <td>${(Math.round(q.rebuys / q.nights * 10) / 10).toLocaleString('de-CH')}</td><td>${pct(q.allinWins, q.allins)}${q.allins ? ` <span class="mu">(${q.allins})</span>` : ''}</td><td>${q.ttrAvg ? fDur(q.ttrAvg) : '–'}</td></tr>`;
   });
   h += `</table></div>`;
+
+  if (X.tours) {
+    const TA = X.arr.filter(q => q.tours);
+    h += `<h3>Turniere${ib('tourStats')}</h3><div class="card tw"><table><tr><th>Spieler</th><th>Turniere</th><th>Siege</th><th>ITM</th><th>Ø Platz</th><th>Bester</th><th>Bubbles</th></tr>`;
+    TA.slice().sort((a, b) => b.tWins - a.tWins || b.itm - a.itm || (a.avgPlace || 99) - (b.avgPlace || 99)).forEach(q => {
+      h += `<tr><td class="tap pl" data-a="openPlayer" data-id="${q.id}" data-g="${g.id}">${esc(mName(q.id))} ›</td><td>${q.tours}</td><td>${q.tWins}</td><td>${pct(q.itm, q.tours)}</td><td>${q.avgPlace == null ? '–' : (Math.round(q.avgPlace * 10) / 10).toLocaleString('de-CH')}</td><td>${q.bestPlace ? q.bestPlace + '.' : '–'}</td><td>${q.bubble}</td></tr>`;
+    });
+    h += `</table></div>`;
+  }
 
   const A = X.arr;
   const t = groupTitlesData(X).map(x => `<div class="li"><span class="ico">${x.icon}</span><span class="grow"><b>${esc(x.name)}</b><div class="mu">${esc(x.who)}</div></span><span class="num">${x.val}</span></div>`).join('');
@@ -777,6 +1027,17 @@ const HELP = {
   chips: 'Startchips pro Spieler: Farbe (Chip antippen), Wert und Anzahl. Es gibt 5 Farben, jede kann nur einmal vergeben werden. Die Summe pro Spieler sollte dem Buy-in entsprechen. Ändert sich ein Wert, werden die Chips nach Wert sortiert. Ein neuer Abend übernimmt die aktuelle Einstellung, spätere Änderungen betreffen ihn nicht.',
   joinOther: 'Mitglieder, die noch nicht in dieser Gruppe sind. Wer ausgewählt wird, wird beim Hinzufügen automatisch auch in die Gruppe aufgenommen.',
   records: 'Bestwerte einzelner Abende über alle Abende der Statistik (bzw. bis zum Stichtag). Serien zählen aufeinanderfolgende Abende eines Spielers mit Gewinn bzw. Verlust; Abende ohne Teilnahme unterbrechen die Serie nicht, ein Abend mit genau 0 schon. Serien erscheinen ab 2 Abenden. Bei Gleichstand werden alle genannt.',
+  tour: 'Turnier: Alle zahlen denselben Einsatz und erhalten gleich viele Punkte-Chips. Gespielt wird, bis einer alle Chips hat. Das Preisgeld richtet sich nach dem Platz. Ist der Turniermodus eingeschaltet, kann beim neuen Abend «Turnier» gewählt werden. Die Werte hier sind Standardwerte; jedes Turnier speichert eine Kopie, die unter ⋯ → Turniereinstellungen angepasst werden kann.',
+  fee: 'Einsatz (Buy-in): Betrag in CHF, den jeder zum Start bezahlt. Ein Rebuy kostet gleich viel. Alle Einsätze zusammen ergeben den Preispool.',
+  tourChips: 'Punkte-Chips pro Spieler. Sie haben im Turnier keinen Geldwert. Die Summe ist der Startstack (z. B. 10\'000). Jede Farbe nur einmal.',
+  levels: 'Level: Abschnitt mit festen Blinds. Small Blind und Big Blind sind Pflichteinsätze der zwei Spieler links vom Dealer. Min. = geplante Dauer des Levels. Das Level wird im Turnier mit ‹ und › gewechselt.',
+  ante: 'Ante: zusätzlicher Pflichteinsatz, damit der Pot grösser wird. Big-Blind-Ante: nur der Spieler auf dem Big Blind zahlt, und zwar einen Big Blind für den ganzen Tisch. Klassisch: jeder Spieler zahlt rund ein Achtel des Big Blinds.',
+  rebuy: 'Rebuy: Wer ausgeschieden ist, kauft sich für den Einsatz erneut ein und erhält einen neuen Startstack. Nur bis Ende des eingestellten Levels (Rebuy-Phase).',
+  payout: 'Auszahlungsschema: Verteilung des Preispools auf die Plätze. Beträge werden auf ganze Franken abgerundet, der Rest geht an Platz 1. Fest: eigene Prozente, die zusammen 100 ergeben.',
+  ko: 'Knockout: Ein Spieler wirft einen anderen raus. Zählt für Knockout-König, Duelle und Rekorde.',
+  pool: 'Preispool: alle Einsätze und Rebuys. Er wird am Schluss nach dem Auszahlungsschema verteilt.',
+  kind: 'Filter für die ganze Statistik. Cash Game und Turniere lassen sich in CHF zusammenzählen, CHF/h und Zeit bis Rebuy gelten nur für Cash Games.',
+  tourStats: 'ITM (In the Money): Anteil Turniere mit Preisgeld. Bubble: Platz direkt hinter den bezahlten Plätzen. Ø Platz: durchschnittliche Platzierung.',
   ties: 'Bei Gleichstand erhalten alle Betroffenen den Titel. Ein Titel erscheint nur, wenn die Bedingung erfüllt ist.'
 };
 const ib = k => `<button class="ib" data-a="help" data-k="${k}" aria-label="Info">ⓘ</button>`;
@@ -830,8 +1091,8 @@ function duelData(X, q) {
 
 /* ---------- Abschluss als Bild ---------- */
 function sessionImage(s) {
-  const g = G(s.groupId), st = sessStats(s);
-  const P = st.players.slice().sort((a, b) => (b.net ?? -1e15) - (a.net ?? -1e15));
+  const g = G(s.groupId), st = sessStats(s), tr = isTour(s);
+  const P = tr ? tourOrder(s).map(pl => st.map[pl.memberId]) : st.players.slice().sort((a, b) => (b.net ?? -1e15) - (a.net ?? -1e15));
   const tx = settleTx(P.map(p => ({ id: p.id, net: p.net || 0 })));
   const tt = nightTitlesData(st);
   const W = 1080, PAD = 60, RH = 66, FONT = `system-ui,-apple-system,'Segoe UI',Roboto,sans-serif`;
@@ -849,12 +1110,12 @@ function sessionImage(s) {
   c.fillStyle = C.bg; c.fillRect(0, 0, W, H);
   // Kopf
   c.fillStyle = C.hdr; c.fillRect(0, 0, W, 220);
-  txt('♣  POKERABEND', PAD, 58, { size: 26, w: 700, color: '#bbf7d0' });
+  txt(tr ? '🏆  TURNIER' : '♣  POKERABEND', PAD, 58, { size: 26, w: 700, color: '#bbf7d0' });
   txt(new Date(s.start).toLocaleDateString('de-CH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), PAD, 112, { size: 48, w: 700, color: '#fff', max: W - 2 * PAD });
   txt([g ? g.name : '', s.location ? '📍 ' + s.location : ''].filter(Boolean).join('  ·  '), PAD, 170, { size: 30, color: '#dcfce7', max: W - 2 * PAD });
   // Kennzahlen
   let y = 250;
-  const kv = [['Pot', chf(st.pot)], ['Spieler', String(st.players.length)]];
+  const kv = [[tr ? 'Preispool' : 'Pot', chf(st.pot)], ['Spieler', String(st.players.length)]];
   if (st.dur != null) kv.splice(1, 0, ['Dauer', fDur(st.dur)]);
   const bw = (W - 2 * PAD - (kv.length - 1) * 20) / kv.length;
   kv.forEach(([k, v], i) => {
@@ -879,12 +1140,12 @@ function sessionImage(s) {
   };
   const medal = ['🥇', '🥈', '🥉'];
   section('Resultat', P, (p, cy, i) => {
-    txt(p.net > 0 && i < 3 ? medal[i] : String(i + 1) + '.', PAD + 30, cy, { size: 30, color: C.mu });
+    txt((tr ? p.end > 0 : p.net > 0) && i < 3 ? medal[i] : String(i + 1) + '.', PAD + 30, cy, { size: 30, color: C.mu });
     txt(mName(p.id), PAD + 100, cy, { size: 32, w: 600, max: 520 });
-    txt(`${p.buys.length}× Buy-in`, W - PAD - 250, cy, { size: 24, color: C.mu, align: 'right' });
+    txt(tr ? (p.end > 0 ? `Preis ${NF.format(p.end / 100)}` : `${p.buys.length}× Einsatz`) : `${p.buys.length}× Buy-in`, W - PAD - 250, cy, { size: 24, color: C.mu, align: 'right' });
     txt(p.net == null ? '–' : sgn(p.net), W - PAD - 28, cy, { size: 34, w: 700, color: nc(p.net), align: 'right' });
   });
-  section('Titel des Abends', tt, (t, cy) => {
+  section(tr ? 'Titel des Turniers' : 'Titel des Abends', tt, (t, cy) => {
     txt(t.icon, PAD + 30, cy, { size: 34 });
     txt(t.name, PAD + 100, cy, { size: 30, w: 700, max: 330 });
     txt(t.who, PAD + 440, cy, { size: 28, max: 330 });
@@ -903,6 +1164,7 @@ function sessionImage(s) {
 function nightKo(s, st) {
   const ko = {};
   s.events.forEach(e => {
+    if (e.type === 'bust') { if (e.by && st.map[e.by]) ko[e.by] = (ko[e.by] || 0) + 1; return; }
     if (e.type !== 'allin' || !e.opp || !st.map[e.opp]) return;
     if (!e.won && e.bust !== false) ko[e.opp] = (ko[e.opp] || 0) + 1;
     if (e.won && e.oppBust) ko[e.memberId] = (ko[e.memberId] || 0) + 1;
@@ -987,7 +1249,7 @@ function playerHtml(c) {
   const r1 = v => (Math.round(v * 10) / 10).toLocaleString('de-CH');
   h += `<div class="tiles">${tile('Abende', q.nights)}${tile('Bilanz', `<span class="${cls(q.total)}">${sgn(q.total)}</span>`)}${tile('Ø pro Abend', `<span class="${cls(q.avg)}">${sgn(Math.round(q.avg))}</span>`)}${tile('Abende im Plus', `${q.wins} (${pct(q.wins, q.nights)})`)}
     ${tile('ROI', q.roi == null ? '–' : pctS(q.roi))}${tile('CHF/h', q.perH == null ? '–' : `<span class="${cls(q.perH)}">${sgn(Math.round(q.perH))}</span>`)}
-    ${tile('All-ins gewonnen', q.allins ? `${q.allinWins}/${q.allins} (${pct(q.allinWins, q.allins)})` : '–')}${tile('Knockouts', q.ko)}</div>`;
+    ${tile('All-ins gewonnen', q.allins ? `${q.allinWins}/${q.allins} (${pct(q.allinWins, q.allins)})` : '–')}${tile('Knockouts', q.ko)}${q.tours ? tile('Turniere · Siege', `${q.tours} · ${q.tWins}`) + tile('Im Geld (ITM)', `${q.itm} (${pct(q.itm, q.tours)})`) : ''}</div>`;
   // Verlauf
   if (q.nights >= 2) {
     const series = [];
@@ -1030,7 +1292,7 @@ function playerHtml(c) {
   }
   // Letzte Abende
   h += `<h3>Abende</h3><div class="card list">` + nights.slice().reverse().slice(0, 15).map(({ s, p }) =>
-    `<div class="li tap" data-a="openSession" data-id="${s.id}"><span class="grow">${fDate(s.start)}<div class="mu">${esc((G(s.groupId) || {}).name || '')}${s.location ? ' · ' + esc(s.location) : ''}</div></span><b class="num ${cls(p.net)}">${p.net == null ? '–' : sgn(p.net)}</b><span class="chev">›</span></div>`).join('') + `</div>`;
+    `<div class="li tap" data-a="openSession" data-id="${s.id}"><span class="grow">${isTour(s) ? '🏆 ' : ''}${fDate(s.start)}<div class="mu">${esc((G(s.groupId) || {}).name || '')}${s.location ? ' · ' + esc(s.location) : ''}</div></span><b class="num ${cls(p.net)}">${p.net == null ? '–' : sgn(p.net)}</b><span class="chev">›</span></div>`).join('') + `</div>`;
   if (nights.length > 15) h += `<div class="note">Die letzten 15 von ${nights.length} Abenden.</div>`;
   return h;
 }
@@ -1223,11 +1485,11 @@ function groupPdfSection(d, g, until) {
    ['Ø Dauer', X.durAvg == null ? '-' : fDur(X.durAvg)], ['Ø Spieler', r1(X.plAvg)], ['Ø Pot', chf(X.potAvg)]]
     .forEach(([k, v]) => { d.text(50, d.y, k, { size: 10, color: C_MU }); d.text(130, d.y, v, { size: 10, bold: true }); d.y -= 15; });
 
-  d.heading('Übersicht der Abende');
+  d.heading(X.tours ? 'Übersicht der Abende (T = Turnier)' : 'Übersicht der Abende');
   d.table([{ h: 'Datum', w: 85 }, { h: 'Standort', w: 150, left: true }, { h: 'Spieler', w: 50 }, { h: 'Pot CHF', w: 70 }, { h: 'Haifisch', w: 140, left: true }],
     X.ss.map(s => {
       const st = sessStats(s), w = best(st.players.filter(p => p.net > 0), p => p.net, 1);
-      return [{ t: new Date(s.start).toLocaleDateString('de-CH') }, s.location || '-', String(st.players.length), NF.format(st.pot / 100),
+      return [{ t: new Date(s.start).toLocaleDateString('de-CH') + (isTour(s) ? ' T' : '') }, s.location || '-', String(st.players.length), NF.format(st.pot / 100),
         w.length ? `${w.map(p => mName(p.id)).join(', ')} ${sgn(w[0].net)}` : '-'];
     }).reverse());
   d.heading('Gesamtbilanz (CHF)');
@@ -1253,6 +1515,12 @@ function groupPdfSection(d, g, until) {
     X.arr.map(q => [mName(q.id), { t: q.max > 0 ? sgn(q.max) : '-', color: q.max > 0 ? C_POS : C_TX }, { t: q.min < 0 ? sgn(q.min) : '-', color: q.min < 0 ? C_NEG : C_TX },
       { t: q.streak ? q.streak.n + 'x ' + (q.streak.sg > 0 ? 'Plus' : 'Minus') : '-', color: q.streak ? nc(q.streak.sg) : C_TX },
       q.sd == null ? '-' : NF.format(q.sd / 100), r1(q.rebuys / q.nights), q.ttrAvg ? fDur(q.ttrAvg) : '-']));
+  if (X.tours) {
+    d.heading('Turniere');
+    d.table([{ h: 'Spieler', w: 125 }, { h: 'Turniere', w: 55 }, { h: 'Siege', w: 45 }, { h: 'ITM', w: 50 }, { h: 'Ø Platz', w: 55 }, { h: 'Bester', w: 50 }, { h: 'Bubbles', w: 55 }],
+      X.arr.filter(q => q.tours).map(q => [mName(q.id), String(q.tours), String(q.tWins), pct(q.itm, q.tours), q.avgPlace == null ? '-' : r1(q.avgPlace), q.bestPlace ? q.bestPlace + '.' : '-', String(q.bubble)]));
+    d.need(14); d.text(50, d.y, 'ITM = Anteil Turniere mit Preisgeld. Bubble = Platz direkt hinter den bezahlten Plätzen.', { size: 7.5, color: C_MU }); d.y -= 6;
+  }
   d.need(14); d.text(50, d.y, 'Siegquote = Anteil Abende im Plus. Streuung = Standardabweichung des Nettos pro Abend (CHF). Serie = aktuelle Plus- bzw. Minusserie.', { size: 7.5, color: C_MU }); d.y -= 6;
 
   const tt = groupTitlesData(X);
@@ -1279,18 +1547,19 @@ function groupPdfSection(d, g, until) {
 }
 
 function sessionPdf(s) {
-  const g = G(s.groupId), st = sessStats(s);
-  const P = st.players.slice().sort((a, b) => (b.net ?? -1e15) - (a.net ?? -1e15));
+  const g = G(s.groupId), st = sessStats(s), tr = isTour(s);
+  const P = tr ? tourOrder(s).map(pl => st.map[pl.memberId]) : st.players.slice().sort((a, b) => (b.net ?? -1e15) - (a.net ?? -1e15));
   const d = new PdfDoc();
   const nc = v => v > 0 ? C_POS : v < 0 ? C_NEG : C_TX;
   d.cur.push('0.078 0.325 0.176 rg 0 771.89 595.28 70 re f');
-  d.text(50, 810, 'Pokerabend ' + new Date(s.start).toLocaleDateString('de-CH', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' }), { size: 18, bold: true, color: [1, 1, 1] });
+  d.text(50, 810, (tr ? 'Turnier ' : 'Pokerabend ') + new Date(s.start).toLocaleDateString('de-CH', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' }), { size: 18, bold: true, color: [1, 1, 1] });
   d.text(50, 790, (g ? g.name : '') + (s.location ? ' · ' + s.location : ''), { size: 11, color: [0.85, 0.93, 0.88] });
   d.y = 745;
   const info = [];
   if (s.location) info.push(['Standort', s.location]);
-  info.push(['Pot', chf(st.pot)], ['Spieler', String(st.players.length)]);
-  if (s.blinds) info.push(['Blinds', `${NF.format(s.blinds.sb / 100)} / ${NF.format(s.blinds.bb / 100)}`]);
+  info.push([tr ? 'Preispool' : 'Pot', chf(st.pot)], ['Spieler', String(st.players.length)]);
+  if (tr) info.push(['Einsatz', chf(s.tour.fee)], ['Startstack', fmtP(tStack(s.tour))], ['Level', `bis ${tLv(s) + 1}: ${lvTxt(s.tour, tLv(s))}`], ['Auszahlung', payTxt(s.tour, st.players.length)]);
+  else if (s.blinds) info.push(['Blinds', `${NF.format(s.blinds.sb / 100)} / ${NF.format(s.blinds.bb / 100)}`]);
   if (s.noTime) info.push(['Zeit', 'nachgetragen, ohne Uhrzeiten']);
   else {
     info.push(['Zeit', `${fTime(s.start)} – ${s.end ? fTime(s.end) : 'läuft'}`], ['Dauer', fDur(st.dur) + (st.pause >= 60000 ? ' (ohne Pausen)' : '')]);
@@ -1299,7 +1568,12 @@ function sessionPdf(s) {
   info.forEach(([k, v]) => { d.text(50, d.y, k, { size: 10, color: C_MU }); d.text(130, d.y, v, { size: 10, bold: true }); d.y -= 15; });
   if (st.diff !== 0) { d.y -= 4; d.text(50, d.y, `Achtung: Kontrollsumme stimmt nicht. Endbeträge ${chf(st.endSum)}, Buy-ins ${chf(st.pot)}, Differenz ${sgn(st.diff)}.`, { size: 9.5, color: C_NEG }); d.y -= 15; }
   d.heading('Resultat');
-  d.table([{ h: 'Spieler', w: 150 }, { h: 'Buy-ins', w: 55 }, { h: 'Buy-in CHF', w: 75 }, { h: 'Ende CHF', w: 75 }, { h: 'Netto CHF', w: 80 }, { h: 'ROI', w: 60 }],
+  if (tr) {
+    const ko = nightKo(s, st);
+    d.table([{ h: 'Platz', w: 45 }, { h: 'Spieler', w: 150, left: true }, { h: 'Einsätze', w: 55 }, { h: 'Einsatz CHF', w: 75 }, { h: 'Preisgeld CHF', w: 85 }, { h: 'Netto CHF', w: 75 }, { h: 'KOs', w: 40 }],
+      tourOrder(s).map(pl => { const p = st.map[pl.memberId]; return [pl.place ? pl.place + '.' : '-', mName(p.id), String(p.buys.length), NF.format(p.buy / 100), p.end ? NF.format(p.end / 100) : '-',
+        { t: p.net == null ? '-' : sgn(p.net), bold: true, color: nc(p.net) }, String(ko[p.id] || 0)]; }));
+  } else d.table([{ h: 'Spieler', w: 150 }, { h: 'Buy-ins', w: 55 }, { h: 'Buy-in CHF', w: 75 }, { h: 'Ende CHF', w: 75 }, { h: 'Netto CHF', w: 80 }, { h: 'ROI', w: 60 }],
     P.map(p => [mName(p.id), String(p.buys.length), NF.format(p.buy / 100), p.end == null ? '-' : NF.format(p.end / 100),
       { t: p.net == null ? '-' : sgn(p.net), bold: true, color: nc(p.net) }, p.buy && p.net != null ? pctS(p.net / p.buy) : '-']));
   d.heading('Ausgleich');
@@ -1309,15 +1583,15 @@ function sessionPdf(s) {
   d.text(50, d.y, 'Gilt, wenn die Buy-ins nicht bar in eine gemeinsame Kasse bezahlt wurden.', { size: 8, color: C_MU }); d.y -= 6;
   const tt = nightTitlesData(st);
   if (tt.length) {
-    d.heading('Titel des Abends');
+    d.heading(tr ? 'Titel des Turniers' : 'Titel des Abends');
     tt.forEach(x => { d.need(16); d.text(54, d.y, x.name, { size: 10, bold: true }); d.text(180, d.y, x.who, { size: 10 }); d.text(545, d.y, x.val, { size: 10, align: 'right' }); d.y -= 16; });
   }
   d.heading('Details');
   const cols = [{ h: 'Spieler', w: 110 }, { h: 'Rebuys', w: 50 }, { h: 'All-ins', w: 50 }, { h: 'All-in Win', w: 60 }, { h: 'gewonnen', w: 60 }];
-  if (!s.noTime) cols.push({ h: 'am Tisch', w: 60 }, { h: 'CHF/h', w: 50 }, { h: 'bis Rebuy', w: 55 });
+  if (!s.noTime && !tr) cols.push({ h: 'am Tisch', w: 60 }, { h: 'CHF/h', w: 50 }, { h: 'bis Rebuy', w: 55 });
   d.table(cols, P.map(p => {
     const r = [mName(p.id), String(p.rebuys), String(p.allins), String(p.allinWins), pct(p.allinWins, p.allins)];
-    if (!s.noTime) r.push(p.hours > 0 ? fDur(p.hours * 3600000) : '-', { t: p.net != null && p.hours > 0 ? sgn(Math.round(p.net / p.hours)) : '-', color: nc(p.net) }, p.ttr ? fDur(p.ttr) : '-');
+    if (!s.noTime && !tr) r.push(p.hours > 0 ? fDur(p.hours * 3600000) : '-', { t: p.net != null && p.hours > 0 ? sgn(Math.round(p.net / p.hours)) : '-', color: nc(p.net) }, p.ttr ? fDur(p.ttr) : '-');
     return r;
   }));
   const moves = s.players.filter(p => (p.joined || p.left) && !s.noTime);
@@ -1329,18 +1603,24 @@ function sessionPdf(s) {
   return d.build(`Pokerrunde · erstellt ${new Date().toLocaleDateString('de-CH')} ${fTime(Date.now())}`);
 }
 
+function readNs() {
+  const q = f => $('sheet').querySelector(`[data-f=${f}]`);
+  return { past: q('nsPast').checked, start: q('nsStart').value, date: q('nsDate').value, loc: q('nsLoc').value.trim(), buy: q('nsBuy').checked, mode: M.ns.mode || 'cash' };
+}
 function nsStep1() {
   const g = G(M.gid), ns = M.ns;
   const ids = g.memberIds.filter(id => !isArch(id));
   const locs = [...new Set(D.sessions.filter(s => s.groupId === g.id && s.location).sort((a, b) => b.start - a.start).map(s => s.location))];
-  modal(`<h2>Neuer Abend</h2>
+  const tr = g.tour && g.tour.on && ns.mode === 'tour';
+  modal(`<h2>${tr ? 'Neues Turnier' : 'Neuer Abend'}</h2>
+    ${g.tour && g.tour.on ? `<div class="seg" style="position:static">${[['cash', 'Cash Game'], ['tour', 'Turnier']].map(([k, l]) => `<button class="${(ns.mode || 'cash') === k ? 'on' : ''}" data-a="nsMode" data-k="${k}">${l}</button>`).join('')}</div>` : ''}
     <label class="chk"><input type="checkbox" data-f="nsPast" data-a="nsPast" ${ns.past ? 'checked' : ''}> Vergangenen Abend nachtragen (ohne Uhrzeiten)</label>
     <label data-w="now" class="${ns.past ? 'hidden' : ''}">Start<input type="datetime-local" data-f="nsStart" value="${esc(ns.start)}"></label>
     <label data-w="past" class="${ns.past ? '' : 'hidden'}">Datum<input type="date" data-f="nsDate" value="${esc(ns.date)}"></label>
     <label>Standort (optional)<input type="text" data-f="nsLoc" list="locList" value="${esc(ns.loc)}" placeholder="z. B. bei Anna" autocomplete="off"></label>
     <datalist id="locList">${locs.map(l => `<option value="${esc(l)}">`).join('')}</datalist>
     <div class="lbl">Teilnehmer</div>${chipsHtml(ids, M.sel, 'chip')}
-    <label class="chk"><input type="checkbox" data-f="nsBuy" ${ns.buy ? 'checked' : ''}> Allen den ersten Buy-in (${chf(g.buyIn)}) buchen</label>
+    <label class="chk"><input type="checkbox" data-f="nsBuy" ${ns.buy ? 'checked' : ''}> Allen ${tr ? `den Einsatz (${chf(g.tour.fee)})` : `den ersten Buy-in (${chf(g.buyIn)})`} buchen</label>
     <div class="mbtns"><button class="btn" data-a="modalClose">Abbrechen</button><button class="btn pri" data-a="nsNext">Weiter</button></div>`);
 }
 
@@ -1374,6 +1654,13 @@ const A = {
   hmenu() {
     if (cur().v === 'player') return A.memberMenu({ dataset: { id: cur().id } });
     const s = S(cur().id); if (!s) return;
+    if (isTour(s)) return modal(`<h2>Turnier ${fDate(s.start)}</h2>
+      ${s.status === 'open' ? '<button class="btn block" data-a="tourSet">Turniereinstellungen</button>' : ''}
+      <button class="btn block" data-a="editTimes">${s.noTime ? 'Datum & Standort ändern' : 'Zeiten & Standort ändern'}</button>
+      <button class="btn block" data-a="showChips">Chipaufteilung anzeigen</button>
+      ${s.status === 'closed' ? '<button class="btn block" data-a="shareImg">Als Bild teilen</button><button class="btn block" data-a="exportPdf">Als PDF exportieren</button><button class="btn block" data-a="reopen">Wieder öffnen</button>' : '<button class="btn block" data-a="addPlayers">Spieler stösst dazu</button>'}
+      <button class="btn danger block" data-a="delSession">Turnier löschen</button>
+      <button class="btn block" data-a="modalClose">Schliessen</button>`);
     modal(`<h2>Abend ${fDate(s.start)}</h2>
       <button class="btn block" data-a="editTimes">${s.noTime ? 'Datum & Standort ändern' : 'Zeiten & Standort ändern'}</button>
       <button class="btn block" data-a="showChips">Chipaufteilung anzeigen</button>
@@ -1409,34 +1696,35 @@ const A = {
       D.members.push(m); G(cur().id).memberIds.push(m.id); save(); render();
     });
   },
-  chipAdd() {
-    const g = groupDefaults(G(cur().id));
-    const free = CHIP_KEYS.find(k => !g.chips.some(c => c.color === k));
+  chipAdd(el) {
+    const g = groupDefaults(G(cur().id)), tour = el && el.dataset.set === 'tour', list = tour ? g.tour.chips : g.chips;
+    const free = CHIP_KEYS.find(k => !list.some(c => c.color === k));
     if (!free) return toast('Alle 5 Chipfarben sind bereits vergeben.');
-    const top = g.chips.length ? g.chips[g.chips.length - 1].value : 50;
-    g.chips.push(mkChip(free, top * 2, 0));
-    g.chips.sort((a, b) => a.value - b.value);
+    const top = list.length ? list[list.length - 1].value : 50;
+    list.push(mkChip(free, top * 2, 0));
+    list.sort((a, b) => a.value - b.value);
     save(); render();
   },
   chipPick(el) {
-    const g = groupDefaults(G(cur().id)), i = Number(el.dataset.i), c = g.chips[i];
+    const g = groupDefaults(G(cur().id)), i = Number(el.dataset.i), tour = el.dataset.set === 'tour', list = tour ? g.tour.chips : g.chips, c = list[i];
     if (!c) return;
-    M = { chipI: i };
-    modal(`<h2>Chipfarbe wählen</h2><div class="sub">Wert ${NF.format(c.value / 100)} · jede Farbe nur einmal</div><div class="cpick">` +
-      CHIP_KEYS.map(k => { const used = g.chips.some((x, j) => j !== i && x.color === k);
+    M = { chipI: i, chipTour: tour };
+    modal(`<h2>Chipfarbe wählen</h2><div class="sub">${tour ? 'Punkte ' + fmtP(c.value) : 'Wert ' + NF.format(c.value / 100)} · jede Farbe nur einmal</div><div class="cpick">` +
+      CHIP_KEYS.map(k => { const used = list.some((x, j) => j !== i && x.color === k);
         return `<button class="${c.color === k ? 'on' : ''}" data-a="chipSet" data-k="${k}" ${used ? 'disabled' : ''}>${chipSvg(k, 44)}${CHIP_COLORS[k].name}</button>`; }).join('') +
       `</div><button class="btn block" data-a="modalClose">Abbrechen</button>`);
   },
   chipSet(el) {
-    const g = groupDefaults(G(cur().id)), c = g.chips[M.chipI], k = el.dataset.k;
-    if (!c || !CHIP_COLORS[k] || g.chips.some(x => x !== c && x.color === k)) return;
+    const g = groupDefaults(G(cur().id)), list = M.chipTour ? g.tour.chips : g.chips, c = list[M.chipI], k = el.dataset.k;
+    if (!c || !CHIP_COLORS[k] || list.some(x => x !== c && x.color === k)) return;
     Object.assign(c, { color: k, name: CHIP_COLORS[k].name, hex: CHIP_COLORS[k].hex });
     save(); closeModal(); render();
   },
   chipDel(el) {
-    const g = groupDefaults(G(cur().id)), c = g.chips[Number(el.dataset.i)];
+    const g = groupDefaults(G(cur().id)), tour = el.dataset.set === 'tour', c = (tour ? g.tour.chips : g.chips)[Number(el.dataset.i)];
     if (!c || !confirm(`Chip «${c.name}» löschen?`)) return;
-    g.chips = g.chips.filter(x => x !== c); save(); render();
+    if (tour) g.tour.chips = g.tour.chips.filter(x => x !== c); else g.chips = g.chips.filter(x => x !== c);
+    save(); render();
   },
   delGroup() {
     const g = G(cur().id);
@@ -1451,10 +1739,10 @@ const A = {
     const g = G(cur().id);
     const ss = D.sessions.filter(s => s.groupId === g.id && s.status === 'closed').sort((a, b) => a.start - b.start);
     if (!ss.length) return toast('Keine abgeschlossenen Abende.');
-    const rows = [['Datum', 'Standort', 'Spieler', 'Buy-ins', 'Rebuys', 'Buy-in Total CHF', 'Endbetrag CHF', 'Netto CHF', 'All-ins', 'All-ins gewonnen', 'Dauer h']];
+    const rows = [['Datum', 'Standort', 'Spieler', 'Buy-ins', 'Rebuys', 'Buy-in Total CHF', 'Endbetrag CHF', 'Netto CHF', 'All-ins', 'All-ins gewonnen', 'Dauer h', 'Spielart', 'Platz']];
     ss.forEach(s => {
       const st = sessStats(s);
-      st.players.forEach(p => rows.push([new Date(s.start).toLocaleDateString('de-CH'), s.location || '', mName(p.id), p.buys.length, p.rebuys, (p.buy / 100).toFixed(2), p.end == null ? '' : (p.end / 100).toFixed(2), p.net == null ? '' : (p.net / 100).toFixed(2), p.allins, p.allinWins, st.dur == null ? '' : (st.dur / 3600000).toFixed(2)]));
+      st.players.forEach(p => rows.push([new Date(s.start).toLocaleDateString('de-CH'), s.location || '', mName(p.id), p.buys.length, p.rebuys, (p.buy / 100).toFixed(2), p.end == null ? '' : (p.end / 100).toFixed(2), p.net == null ? '' : (p.net / 100).toFixed(2), p.allins, p.allinWins, st.dur == null ? '' : (st.dur / 3600000).toFixed(2), isTour(s) ? 'Turnier' : 'Cash Game', isTour(s) ? ((s.players.find(x => x.memberId === p.id) || {}).place || '') : '']));
     });
     const csv = '﻿' + rows.map(r => r.map(csvCell).join(';')).join('\r\n');
     shareOrDownload(csv, `pokerrunde-${g.name.replace(/[^\wäöüÄÖÜ-]+/g, '_')}-${today()}.csv`, 'text/csv');
@@ -1464,16 +1752,28 @@ const A = {
     const g = groupDefaults(G(cur().id));
     const ids = g.memberIds.filter(id => !isArch(id));
     if (ids.length < 2) { toast('Mindestens 2 Mitglieder in der Gruppe nötig.'); cur().sub = 'members'; return render(); }
-    M = { sel: new Set(ids), gid: g.id, ns: { past: false, start: dtLocal(Date.now()), date: today(), loc: '', buy: true } };
+    M = { sel: new Set(ids), gid: g.id, ns: { past: false, start: dtLocal(Date.now()), date: today(), loc: '', buy: true, mode: 'cash' } };
     nsStep1();
   },
+  nsMode(el) { M.ns = readNs(); M.ns.mode = el.dataset.k; nsStep1(); },
   nsNext() {
     if (M.sel.size < 2) return toast('Mindestens 2 Teilnehmer wählen.');
-    const q = f => $('sheet').querySelector(`[data-f=${f}]`);
-    const ns = { past: q('nsPast').checked, start: q('nsStart').value, date: q('nsDate').value, loc: q('nsLoc').value.trim(), buy: q('nsBuy').checked };
+    const ns = readNs();
     if (ns.past ? !ns.date || isNaN(new Date(ns.date + 'T20:00').getTime()) : (ns.start && isNaN(new Date(ns.start).getTime()))) return toast(ns.past ? 'Bitte Datum wählen.' : 'Ungültige Startzeit.');
     M.ns = ns;
     const g = G(M.gid);
+    if (ns.mode === 'tour') {
+      const t = g.tour, n = M.sel.size, pool = t.fee * n, pz = prizes(pool, payoutPct(t, n));
+      return modal(`<h2>Turnier</h2><div class="sub">${n} Spieler · Einsatz ${chf(t.fee)}${ns.loc ? ' · ' + esc(ns.loc) : ''}</div>
+        <div class="card list"><div class="li"><span class="grow">Preispool (ohne Rebuys)</span><b class="num">${chf(pool)}</b></div>
+        <div class="li"><span class="grow">Auszahlung ${payTxt(t, n)}</span><span class="num">${pz.map(chf).join(' · ')}</span></div>
+        <div class="li"><span class="grow">Level 1</span><span class="num">${lvTxt(t, 0)}</span></div>
+        <div class="li"><span class="grow">Ante</span><span class="num">${t.ante.on ? `${t.ante.type === 'all' ? 'klassisch' : 'Big-Blind-Ante'} ab Level ${t.ante.from}` : 'keine'}</span></div>
+        <div class="li"><span class="grow">Rebuys</span><span class="num">${t.rebuy.on ? `bis Ende Level ${t.rebuy.until}${t.rebuy.max ? `, max. ${t.rebuy.max}` : ''}` : 'keine'}</span></div></div>
+        ${t.chips.length ? tourChipTable(t, n) : '<div class="mu">Keine Turnierchips definiert (Gruppe → Einstell.).</div>'}
+        <div class="note">Anpassen für dieses Turnier: nach dem Start über ⋯ → Turniereinstellungen.</div>
+        <div class="mbtns"><button class="btn" data-a="nsBack">Zurück</button><button class="btn pri" data-a="createSession">Starten</button></div>`);
+    }
     modal(`<h2>Chipaufteilung</h2><div class="sub">${M.sel.size} Spieler · Blinds ${NF.format(g.sb / 100)} / ${NF.format(g.bb / 100)}${ns.loc ? ' · ' + esc(ns.loc) : ''}</div>
       ${g.chips.length ? chipTable(g.chips, M.sel.size, g.buyIn) : '<div class="mu">Keine Chips definiert (Gruppe → Einstell.).</div>'}
       <div class="mbtns"><button class="btn" data-a="nsBack">Zurück</button><button class="btn pri" data-a="createSession">Starten</button></div>`);
@@ -1494,11 +1794,14 @@ const A = {
     const g = groupDefaults(G(M.gid)), ns = M.ns, past = ns.past;
     let start = past ? new Date(ns.date + 'T20:00').getTime() : (ns.start ? new Date(ns.start).getTime() : Date.now());
     if (isNaN(start)) start = Date.now();
-    const s = { id: uid(), groupId: g.id, start, end: null, status: 'open', players: sortIds([...M.sel]).map(id => ({ memberId: id, end: null })), events: [],
-      blinds: { sb: g.sb, bb: g.bb }, chips: g.chips.map(c => ({ ...c })) };
+    const s = { id: uid(), groupId: g.id, start, end: null, status: 'open', players: sortIds([...M.sel]).map(id => ({ memberId: id, end: null })), events: [] };
+    if (ns.mode === 'tour') {
+      s.mode = 'turnier';
+      s.tour = JSON.parse(JSON.stringify(g.tour)); delete s.tour.on; s.tour.level = 0;
+    } else { s.blinds = { sb: g.sb, bb: g.bb }; s.chips = g.chips.map(c => ({ ...c })); }
     if (ns.loc) s.location = ns.loc;
     if (past) s.noTime = true;
-    if (ns.buy) s.players.forEach(p => addBuy(s, p.memberId, g.buyIn, s.start));
+    if (ns.buy) s.players.forEach(p => addBuy(s, p.memberId, buyAmt(s), s.start));
     D.sessions.push(s); save(); closeModal();
     go({ v: 'session', id: s.id });
   },
@@ -1507,16 +1810,22 @@ const A = {
   pGroup(el) { cur().gid = el.dataset.id || null; render(); },
 
   buy(el) {
-    const s = S(cur().id), g = G(s.groupId), m = el.dataset.m;
-    const e = addBuy(s, m, g.buyIn); save(); render();
-    toast(`${mName(m)}: Buy-in ${chf(g.buyIn)}`, 'Rückgängig', () => { s.events = s.events.filter(x => x.id !== e.id); save(); render(); });
+    const s = S(cur().id), m = el.dataset.m, amt = buyAmt(s);
+    const e = addBuy(s, m, amt); save(); render();
+    toast(`${mName(m)}: Buy-in ${chf(amt)}`, 'Rückgängig', () => { s.events = s.events.filter(x => x.id !== e.id); save(); render(); });
   },
   pmenu(el) {
     const s = S(cur().id), g = G(s.groupId), m = el.dataset.m;
     const pl = s.players.find(p => p.memberId === m);
     M = { m };
+    const hasEv = s.events.some(e => e.memberId === m || e.opp === m || e.by === m);
+    if (isTour(s)) return modal(`<h2>${esc(mName(m))}</h2>
+      ${pl.out ? '<button class="btn pri block" data-a="unbust">Doch nicht raus: zurück ins Turnier</button>' : ''}
+      <label>Zusätzlicher Einsatz (CHF)<input inputmode="decimal" data-f="cAmt" value="${amtIn(s.tour.fee)}"></label>
+      <button class="btn block" data-a="buyCustom">Einsatz buchen</button>
+      ${hasEv ? `<div class="mu" style="margin:8px 2px">Entfernen nicht möglich${ib('noRemove')}</div>` : '<button class="btn danger block" data-a="removePlayer">Aus Turnier entfernen (irrtümlich erfasst)</button>'}
+      <button class="btn block" data-a="modalClose">Schliessen</button>`);
     if (pl.left) { leaveModal(); return; }
-    const hasEv = s.events.some(e => e.memberId === m || e.opp === m);
     modal(`<h2>${esc(mName(m))}</h2>
       <button class="btn pri block" data-a="leave">Geht früher: auszahlen</button>
       <label>Buy-in mit anderem Betrag (CHF)<input inputmode="decimal" data-f="cAmt" value="${amtIn(g.buyIn)}"></label>
@@ -1569,7 +1878,7 @@ const A = {
       <div class="lbl">Mitglieder der Gruppe</div>${ids.length ? chipsHtml(ids, M.sel, 'chip') : '<div class="mu">Alle Gruppenmitglieder spielen bereits mit.</div>'}
       ${others.length ? `<div class="lbl">Weitere Mitglieder${ib('joinOther')}</div>${chipsHtml(others, M.sel, 'chip')}` : ''}
       <button class="btn block" data-a="addNewPlayer">+ Neues Mitglied anlegen</button>
-      <label class="chk"><input type="checkbox" data-f="apBuy" checked> Ersten Buy-in (${chf(g.buyIn)}) buchen</label>
+      <label class="chk"><input type="checkbox" data-f="apBuy" checked> ${isTour(s) ? 'Einsatz' : 'Ersten Buy-in'} (${chf(buyAmt(s))}) buchen</label>
       <div class="mbtns"><button class="btn" data-a="modalClose">Abbrechen</button><button class="btn pri" data-a="addPlayersSave">Hinzufügen</button></div>`);
   },
   addPlayersSave() {
@@ -1577,21 +1886,21 @@ const A = {
     const buy = document.querySelector('[data-f=apBuy]').checked;
     const now = Date.now();
     if (!M.sel.size) return toast('Bitte mindestens einen Spieler wählen.');
-    M.sel.forEach(id => { if (!g.memberIds.includes(id)) g.memberIds.push(id); s.players.push({ memberId: id, end: null, left: null, joined: now }); if (buy) addBuy(s, id, g.buyIn, now); });
+    M.sel.forEach(id => { if (!g.memberIds.includes(id)) g.memberIds.push(id); s.players.push({ memberId: id, end: null, left: null, joined: now }); if (buy) addBuy(s, id, buyAmt(s), now); });
     save(); closeModal(); render();
   },
   addNewPlayer() {
     askText('Neues Mitglied', '', name => {
       const s = S(cur().id), g = G(s.groupId), m = { id: uid(), name }, now = Date.now();
       D.members.push(m); g.memberIds.push(m.id);
-      s.players.push({ memberId: m.id, end: null, left: null, joined: now }); addBuy(s, m.id, g.buyIn, now);
-      save(); render(); toast(`${name} stösst dazu (Buy-in ${chf(g.buyIn)})`);
+      s.players.push({ memberId: m.id, end: null, left: null, joined: now }); addBuy(s, m.id, buyAmt(s), now);
+      save(); render(); toast(`${name} stösst dazu (${isTour(s) ? 'Einsatz' : 'Buy-in'} ${chf(buyAmt(s))})`);
     });
   },
   allin(el) {
     const s = S(cur().id), m = el.dataset.m;
     M = { m, opp: null };
-    const others = s.players.filter(p => !p.left).map(p => p.memberId).filter(id => id !== m);
+    const others = s.players.filter(p => !p.left && !p.out).map(p => p.memberId).filter(id => id !== m);
     modal(`<h2>All-in: ${esc(mName(m))}</h2><div class="lbl">Gegen wen? (optional, für Duell-Statistik)</div>${chipsHtml(others, new Set(), 'chip1')}
       <div class="mbtns"><button class="btn bwin big" data-a="allinSave" data-won="1" data-bust="1">Gewonnen – Gegner raus</button><button class="btn bwin2 big" data-a="allinSave" data-won="1" data-bust="0">Gewonnen – Gegner noch Chips</button></div>
       <div class="mbtns" style="margin-top:8px"><button class="btn blose big" data-a="allinSave" data-won="0" data-bust="1">Verloren – raus</button><button class="btn warn big" data-a="allinSave" data-won="0" data-bust="0">Verloren – noch Chips</button></div></div>
@@ -1604,6 +1913,14 @@ const A = {
     const ev = { id: uid(), t: Date.now(), type: 'allin', memberId: m, won, opp: M.opp || null };
     if (won) ev.oppBust = bust; else ev.bust = bust;
     s.events.push(ev);
+    if (isTour(s)) {
+      const v = bustVictim(ev), pl = v && s.players.find(p => p.memberId === v);
+      if (pl) pl.out = ev.t;
+      save(); closeModal(); render();
+      if (pl) bustToast(s, v, () => { pl.out = null; s.events = s.events.filter(x => x !== ev); });
+      else toast(`${mName(m)}: All-in ${won ? 'gewonnen' : 'verloren, noch Chips'}`);
+      return;
+    }
     save(); closeModal(); render();
     const o = ev.opp;
     if (won && bust) toast(`${mName(m)} gewinnt, ${mName(o)} ist raus`, `+ Rebuy ${mName(o)}`, () => { addBuy(s, o, g.buyIn); save(); render(); toast(`${mName(o)}: Rebuy ${chf(g.buyIn)}`); });
@@ -1614,8 +1931,72 @@ const A = {
   delEvent(el) {
     const s = S(cur().id);
     if (!confirm('Eintrag löschen?')) return;
-    s.events = s.events.filter(e => e.id !== el.dataset.id); save(); render();
+    const e = s.events.find(x => x.id === el.dataset.id), v = e && bustVictim(e), pl = v && s.players.find(p => p.memberId === v);
+    if (pl && pl.out === e.t) pl.out = null;
+    s.events = s.events.filter(x => x !== e); save(); render();
   },
+  bust(el) {
+    const s = S(cur().id), m = el.dataset.m;
+    M = { m, opp: null };
+    if (!s.tour.ko) return A.bustSave();
+    const others = s.players.filter(p => !p.out && p.memberId !== m).map(p => p.memberId);
+    modal(`<h2>${esc(mName(m))} ist raus</h2><div class="lbl">Rausgeworfen von (optional, zählt als Knockout)</div>${chipsHtml(others, new Set(), 'chip1')}
+      <div class="mbtns"><button class="btn" data-a="modalClose">Abbrechen</button><button class="btn blose" data-a="bustSave">Raus</button></div>`);
+  },
+  bustSave() {
+    const s = S(cur().id), m = M.m, pl = s.players.find(p => p.memberId === m);
+    if (!pl || pl.out) return closeModal();
+    const e = { id: uid(), t: Date.now(), type: 'bust', memberId: m };
+    if (M.opp) e.by = M.opp;
+    s.events.push(e); pl.out = e.t;
+    save(); closeModal(); render();
+    bustToast(s, m, () => { pl.out = null; s.events = s.events.filter(x => x !== e); });
+  },
+  unbust() {
+    const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m);
+    if (!pl || !pl.out) return closeModal();
+    s.events = s.events.filter(e => !(e.type === 'bust' && e.memberId === M.m && e.t === pl.out));
+    pl.out = null; save(); closeModal(); render();
+    toast(`${mName(M.m)} ist wieder im Turnier`);
+  },
+  tRebuy(el) {
+    const s = S(cur().id), m = el.dataset.m, pl = s.players.find(p => p.memberId === m);
+    if (!pl || !canRebuy(s, sessStats(s), m)) return toast('Rebuy nicht mehr möglich.');
+    const e = addBuy(s, m, s.tour.fee), was = pl.out; pl.out = null; save(); render();
+    toast(`${mName(m)}: Rebuy ${chf(s.tour.fee)}`, 'Rückgängig', () => { s.events = s.events.filter(x => x !== e); pl.out = was; save(); render(); });
+  },
+  lvMove(el) {
+    const s = S(cur().id), t = s.tour, open = rebuyOpen(s);
+    const n = Math.max(0, Math.min(t.levels.length - 1, tLv(s) + Number(el.dataset.d)));
+    if (n === tLv(s)) return;
+    t.level = n; s.events.push({ id: uid(), t: Date.now(), type: 'level', lv: n });
+    save(); render();
+    toast(open && !rebuyOpen(s) ? `Level ${n + 1}: Rebuy-Phase beendet` : `Level ${n + 1}: ${lvTxt(t, n)}`);
+  },
+  lvAdd() {
+    const t = tourObj(); if (!t) return;
+    const L = t.levels[t.levels.length - 1] || { sb: 25, bb: 50, min: 20 };
+    t.levels.push({ sb: L.sb * 2, bb: L.bb * 2, min: L.min }); save(); render();
+  },
+  lvDel(el) {
+    const t = tourObj(); if (!t) return;
+    if (t.levels.length <= 1) return toast('Mindestens ein Level nötig.');
+    t.levels.splice(Number(el.dataset.i), 1);
+    if (t.level != null) t.level = Math.min(t.level, t.levels.length - 1);
+    save(); render();
+  },
+  tourSet() { closeModal(); go({ v: 'tourset', id: cur().id }); },
+  tourFinish() {
+    const s = S(cur().id), st = sessStats(s), act = s.players.filter(p => !p.out);
+    if (act.length !== 1) return toast('Es muss genau ein Spieler übrig sein.');
+    const order = tourOrder(s), pz = prizes(st.pot, payoutPct(s.tour, order.length));
+    if (!confirm(`${mName(act[0].memberId)} gewinnt. Turnier abschliessen und Preispool von ${chf(st.pot)} verteilen?`)) return;
+    order.forEach((p, i) => { p.place = i + 1; p.end = pz[i] || 0; });
+    s.status = 'closed'; s.end = s.noTime ? s.start : Date.now();
+    (s.pauses || []).forEach(p => { if (!p.to) p.to = s.end; });
+    save(); render(); window.scrollTo(0, 0);
+  },
+  sKind(el) { cur().kind = el.dataset.k; cur().until = null; render(); },
   pause() {
     const s = S(cur().id);
     (s.pauses || (s.pauses = [])).push({ from: Date.now(), to: null });
@@ -1651,12 +2032,16 @@ const A = {
   },
   reopen() {
     const s = S(cur().id);
-    if (!confirm('Abend wieder öffnen? Die Endbeträge bleiben als Vorschlag erhalten.')) return;
+    if (!confirm(isTour(s) ? 'Turnier wieder öffnen? Platzierungen und Preisgeld werden beim erneuten Abschluss neu berechnet.' : 'Abend wieder öffnen? Die Endbeträge bleiben als Vorschlag erhalten.')) return;
+    if (isTour(s)) s.players.forEach(p => { delete p.place; p.end = null; });
     if (s.end && !s.noTime && Date.now() - s.end >= 60000) (s.pauses || (s.pauses = [])).push({ from: s.end, to: Date.now() });
     s.status = 'open'; s.end = null; save(); closeModal(); render();
   },
   showChips() {
     const s = S(cur().id), g = groupDefaults(G(s.groupId));
+    if (isTour(s)) return modal(`<h2>Chipaufteilung</h2><div class="sub">Turnier · Level ${tLv(s) + 1}: ${lvTxt(s.tour, tLv(s))}</div>
+      ${s.tour.chips.length ? tourChipTable(s.tour, s.players.length) : '<div class="mu">Keine Turnierchips definiert.</div>'}
+      <div class="note">Ein Rebuy gibt einen weiteren Startstack.</div><button class="btn block" data-a="modalClose">Schliessen</button>`);
     const chips = normChips(s.chips || g.chips), n = s.players.filter(p => !p.left).length;
     const bl = s.blinds || { sb: g.sb, bb: g.bb };
     modal(`<h2>Chipaufteilung</h2><div class="sub">${n} Spieler am Tisch · Blinds ${NF.format(bl.sb / 100)} / ${NF.format(bl.bb / 100)}</div>
@@ -1680,7 +2065,7 @@ const A = {
     const s = S(cur().id);
     const lv = document.querySelector('[data-f=tLoc]').value.trim();
     if (lv) s.location = lv; else delete s.location;
-    const all = f => { s.events.forEach(e => e.t = f(e.t)); s.players.forEach(p => { if (p.joined) p.joined = f(p.joined); if (p.left) p.left = f(p.left); }); (s.pauses || []).forEach(p => { p.from = f(p.from); if (p.to) p.to = f(p.to); }); };
+    const all = f => { s.events.forEach(e => e.t = f(e.t)); s.players.forEach(p => { if (p.joined) p.joined = f(p.joined); if (p.left) p.left = f(p.left); if (p.out) p.out = f(p.out); }); (s.pauses || []).forEach(p => { p.from = f(p.from); if (p.to) p.to = f(p.to); }); };
     if (s.noTime) {
       const dv = document.querySelector('[data-f=tDate]').value;
       const st = dv ? new Date(dv + 'T20:00').getTime() : NaN;
@@ -1696,7 +2081,7 @@ const A = {
     if (en != null && en <= st) return toast('Ende muss nach dem Start liegen.');
     if (en == null && st > Date.now()) return toast('Start darf nicht in der Zukunft liegen.');
     const os = s.start, oe = s.end || Date.now(), ne = en != null ? en : Date.now();
-    const ts = s.events.map(e => e.t).concat(s.players.map(p => p.joined).filter(Boolean), s.players.map(p => p.left).filter(Boolean), (s.pauses || []).flatMap(p => [p.from, p.to].filter(Boolean)));
+    const ts = s.events.map(e => e.t).concat(s.players.map(p => p.joined).filter(Boolean), s.players.map(p => p.left).filter(Boolean), s.players.map(p => p.out).filter(Boolean), (s.pauses || []).flatMap(p => [p.from, p.to].filter(Boolean)));
     if (ts.every(x => x >= st && x <= ne)) {
       all(x => x === os ? st : x);
     } else {
@@ -1716,7 +2101,7 @@ const A = {
   },
   memberMenu(el) {
     const m = D.members.find(x => x.id === el.dataset.id);
-    const used = D.sessions.some(s => s.players.some(p => p.memberId === m.id) || s.events.some(e => e.memberId === m.id || e.opp === m.id));
+    const used = D.sessions.some(s => s.players.some(p => p.memberId === m.id) || s.events.some(e => e.memberId === m.id || e.opp === m.id || e.by === m.id));
     M = { mid: m.id };
     const groups = D.groups.slice().sort(byName);
     askText('Mitglied bearbeiten', m.name, name => { m.name = name; save(); render(); },
@@ -1825,6 +2210,36 @@ document.addEventListener('input', ev => {
 });
 document.addEventListener('change', ev => {
   const el = ev.target;
+  if (el.dataset.ts) {
+    const t = tourObj(); if (!t) return;
+    const k = el.dataset.ts, i = Number(el.dataset.i);
+    const int = (v, min) => { const n = Number(String(v).trim().replace(/[’'\s]/g, '')); return Number.isInteger(n) && n >= min ? n : null; };
+    const bad = (msg, old) => { toast(msg); el.value = old; };
+    let re = false;
+    if (k === 'on') { t.on = el.checked; re = true; }
+    else if (k === 'fee') { const v = parseAmt(el.value); if (!(v > 0)) return bad('Ungültiger Betrag.', amtIn(t.fee)); t.fee = v; el.value = amtIn(v); }
+    else if (k === 'sb' || k === 'bb' || k === 'min') {
+      const L = t.levels[i]; if (!L) return;
+      const v = int(el.value, 1); if (v == null) return bad('Ungültiger Wert.', L[k]);
+      L[k] = v; el.value = v;
+      if (k !== 'min' && L.sb > L.bb) toast('Hinweis: Small Blind ist grösser als Big Blind.');
+    }
+    else if (k === 'anteOn') { t.ante.on = el.checked; re = true; }
+    else if (k === 'anteType') t.ante.type = el.value === 'all' ? 'all' : 'bb';
+    else if (k === 'anteFrom') { const v = int(el.value, 1); if (v == null) return bad('Ungültiges Level.', t.ante.from); t.ante.from = v; }
+    else if (k === 'rebuyOn') { t.rebuy.on = el.checked; re = true; }
+    else if (k === 'rebuyUntil') { const v = int(el.value, 1); if (v == null) return bad('Ungültiges Level.', t.rebuy.until); t.rebuy.until = v; }
+    else if (k === 'rebuyMax') { const v = el.value.trim() === '' ? 0 : int(el.value, 0); if (v == null) return bad('Ungültige Anzahl.', t.rebuy.max || ''); t.rebuy.max = v; el.value = v || ''; }
+    else if (k === 'payMode') { t.payout.mode = el.value === 'fix' ? 'fix' : 'auto'; re = true; }
+    else if (k === 'payFix') {
+      const nums = el.value.split(/[^\d.,]+/).filter(Boolean).map(x => Number(x.replace(',', '.')));
+      const sum = nums.reduce((a, b) => a + b, 0);
+      if (!nums.length || nums.some(x => !(x > 0)) || Math.abs(sum - 100) > 0.01) return bad('Die Prozente müssen zusammen 100 ergeben.', t.payout.fix.join(' / '));
+      t.payout.fix = nums; el.value = nums.join(' / ');
+    }
+    else if (k === 'ko') t.ko = el.checked;
+    save(); if (re) render(); return;
+  }
   if (el.dataset.g || el.dataset.c) {
     const c = cur(); if (c.v !== 'group') return;
     const g = groupDefaults(G(c.id));
@@ -1843,6 +2258,13 @@ document.addEventListener('change', ev => {
         updateChipSum(g);
       }
       save(); return;
+    }
+    const tour = el.dataset.set === 'tour';
+    if (tour) {
+      const list = g.tour.chips, ch = list[Number(el.dataset.i)], k = el.dataset.c; if (!ch) return;
+      const v = Math.round(Number(el.value.trim().replace(/[’'\s]/g, '').replace(',', '.')));
+      if (!isFinite(v) || v < (k === 'count' ? 0 : 1)) { toast(k === 'count' ? 'Ungültige Anzahl.' : 'Ungültiger Wert.'); el.value = ch[k]; return; }
+      ch[k] = v; list.sort((a, b) => a.value - b.value); save(); render(); return;
     }
     const i = Number(el.dataset.i), ch = g.chips[i], k = el.dataset.c;
     if (!ch) return;
