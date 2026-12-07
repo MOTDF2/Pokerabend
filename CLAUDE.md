@@ -24,8 +24,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 28 → nächste 29).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v28` → `pokerrunde-v29`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 29 → nächste 30).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v29` → `pokerrunde-v30`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -66,6 +66,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - PDF-Dateiname: `JJJJMMTT_Gruppenname.pdf` (Datum des Abends).
 - Chips: nur die 5 Farben Blau, Rot, Weiss, Grün, Schwarz (`CHIP_COLORS`), jede höchstens einmal pro Gruppe, nach Wert sortiert. Standard: 0.10/0.20/0.50/1.00/2.00 CHF, 10/10/10/6/3 Stück = CHF 20.00. Ein neuer Abend speichert Blinds und Chips als Kopie.
 - Neuer Abend: Schritt 1 (Start/Datum, Standort optional, Teilnehmer) → «Weiter» → Schritt 2 (Chipaufteilung pro Spieler und gesamt) → «Starten».
+- Mitgliederstatistik (Spielerkarte) als Bild (`playerImage`) oder PDF (`playerPdf`) exportierbar; Daten aus `playerReport`, Dateiname `Statistik_Name_Gruppe_JJJJMMTT`.
 - Backup-Erinnerung erst nach 365 Tagen.
 
 ## Turnier (Etappen 1 bis 4 umgesetzt)
@@ -84,7 +85,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Color-up-Hinweis (Standard ein): kleinste Chips, wenn ab dem aktuellen Level (in der Pause: ab dem nächsten) alle Blinds und Antes ein Vielfaches des nächstgrösseren Chips sind. «Erledigt» blendet ihn aus.
 - Titel des Turniers zusätzlich: Knockout-König, Bubble. Gruppentitel: Turnier-König (meiste Siege), Geldmaschine (beste ITM-Quote ab 3 Turnieren), Bubble-König. Rekord: Höchste Auszahlung in einem Turnier. ITM und Bubble zählen nach Preisgeld ohne Bounty.
 - Statistik mit Filter Alle / Cash Game / Turniere, Turniertabelle (Siege, ITM, Bubble, Ø Platz). CHF/h und Zeitwerte ohne Turniere.
-- Tische (Standard ein, 9 Plätze pro Tisch, 2–10 einstellbar): Beim Start werden Plätze ausgelost, bei mehr Spielern als Plätzen auf möglichst wenige, gleich grosse Tische verteilt. Eine Person erfasst für alle Tische, die Liste ist nach Tisch und Sitz gruppiert.
+- Tische (Standard ein, 9 Plätze pro Tisch, 2–10 einstellbar): Plätze werden schon in Schritt 2 «Weiter» ausgelost und angezeigt (`seatDraw`, «Plätze neu auslosen»), «Starten» übernimmt genau diese Einteilung (`applyDraw`); bei mehr Spielern als Plätzen auf möglichst wenige, gleich grosse Tische verteilt. Eine Person erfasst für alle Tische, die Liste ist nach Tisch und Sitz gruppiert.
 - Fehlende oder doppelte Plätze (Dazustossen, Rebuy, alte Daten) vergibt `fixSeats` automatisch am Tisch mit den wenigsten Spielern; sind alle voll, entsteht ein neuer Tisch.
 - `tableAdvice` schlägt vor, Reihenfolge: Finaltisch (alle haben an einem Tisch Platz, Plätze neu auslosen) → Tisch auflösen (kleinster Tisch, Spieler auf freie Plätze) → Ausgleichen (Differenz ≥ 2; `balancePairs` ermittelt alle nötigen Wechsel auf einmal, bis höchstens 1 Spieler Unterschied; pro Quelltisch wählbar, wer wechselt). Gespeichert wird erst nach «Übernehmen».
 - Bei mehreren Tischen zeigen «Raus» und «All-in» als Gegner nur Spieler am selben Tisch (`sameTable`).
