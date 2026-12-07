@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pokerrunde-v29';
+const CACHE_NAME = 'pokerrunde-v30';
 const CORE = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

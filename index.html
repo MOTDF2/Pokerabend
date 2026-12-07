@@ -153,6 +153,17 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 .lvrow.chhead span:nth-child(n+2){text-align:right}
 .note{font-size:12px;color:var(--mu);margin:6px 2px}
 td.pl{color:var(--pri);font-weight:600}
+.pks{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0}
+.pk{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;width:38px;height:52px;border:1px solid #c9d2cc;border-radius:6px;background:#fff;color:#111;font-weight:700;font-size:17px;line-height:1.05;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.pk i{font-style:normal;font-size:18px}.pk.red{color:#c62828}.pk.back{background:repeating-linear-gradient(45deg,#166534 0 4px,#14532d 4px 8px)}
+.wtip{background:#fef9c3;color:#713f12;border-radius:10px;padding:9px 12px;margin:10px 0;font-size:14px}
+@media (prefers-color-scheme:dark){.wtip{background:#3b3410;color:#fde68a}}
+.wnr{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--pri);color:#fff;font-size:13px;font-weight:700;flex:none}
+.hgrid{display:grid;grid-template-columns:repeat(13,1fr);gap:1px}
+.hg{font-size:9.5px;text-align:center;padding:5px 0;border-radius:2px;white-space:nowrap;font-weight:600;color:#111}.hg small{font-size:7px}
+.hg.t1{background:#16a34a;color:#fff}.hg.t2{background:#4ade80}.hg.t3{background:#bef264}.hg.t4{background:#fde68a}.hg.t0{background:var(--chip);color:var(--mu);font-weight:400}
+.lgd .hg{display:inline-block;width:10px;height:10px;padding:0;margin-right:4px;vertical-align:-1px}
+table.wt td{white-space:normal}.wk .li:not(:has(.wnr)){display:block}table.wt td:first-child{position:static}
 </style>
 </head>
 <body>
@@ -165,6 +176,7 @@ td.pl{color:var(--pri);font-weight:600}
 <footer id="ftr"><nav>
  <button class="tab" data-a="tab" data-t="groups"><span>♣</span>Gruppen</button>
  <button class="tab" data-a="tab" data-t="members"><span>👥</span>Mitglieder</button>
+ <button class="tab" data-a="tab" data-t="wiki"><span>📖</span>Wiki</button>
  <button class="tab" data-a="tab" data-t="data"><span>💾</span>Daten</button>
 </nav></footer>
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
@@ -173,7 +185,7 @@ td.pl{color:var(--pri);font-weight:600}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '29';
+const APP_VERSION = '30';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -2995,6 +3007,322 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) meas
 if (window.visualViewport) window.visualViewport.addEventListener('resize', measure);
 [100, 400, 1000, 2500].forEach(ms => setTimeout(measure, ms));
 if (window.ResizeObserver) { const ro = new ResizeObserver(measure); ro.observe($('hdr')); ro.observe($('ftr')); }
+
+/* ---------- Wiki und Pokerschule ---------- */
+const SUITS = { s: ['♠', 0], h: ['♥', 1], d: ['♦', 1], c: ['♣', 0] };
+function cardsHtml(str) {
+  return `<span class="pks">${str.split(' ').filter(Boolean).map(c => {
+    if (c === '?') return '<span class="pk back"></span>';
+    const r = c[0] === 'T' ? '10' : c[0], [sym, red] = SUITS[c[1]];
+    return `<span class="pk${red ? ' red' : ''}">${r}<i>${sym}</i></span>`;
+  }).join('')}</span>`;
+}
+const tip = t => `<div class="wtip">💡 ${t}</div>`;
+const wtab = (head, rows) => `<div class="card tw"><table class="wt"><tr>${head.map(x => `<th>${x}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join('')}</tr>`).join('')}</table></div>`;
+
+const HANDS = [
+  ['Royal Flush', 'As Ks Qs Js Ts', 'Ass bis Zehn in einer Farbe. Die beste Hand überhaupt.', '0.003 %'],
+  ['Straight Flush', '9h 8h 7h 6h 5h', 'Fünf Karten in Folge, alle in derselben Farbe.', '0.03 %'],
+  ['Vierling (Poker)', 'Qc Qd Qh Qs 7d', 'Vier Karten gleichen Werts.', '0.17 %'],
+  ['Full House', 'Jh Js Jd 4c 4s', 'Drilling und Paar zusammen. Zuerst zählt der Drilling.', '2.6 %'],
+  ['Flush', 'Ad Jd 8d 6d 2d', 'Fünf Karten derselben Farbe, nicht in Folge. Verglichen wird Karte für Karte von oben.', '3.0 %'],
+  ['Strasse', 'Tc 9d 8s 7h 6c', 'Fünf Karten in Folge, gemischte Farben. Das Ass zählt hoch (A-K-Q-J-10) oder tief (5-4-3-2-A).', '4.6 %'],
+  ['Drilling', '7s 7h 7d Kc 2s', 'Drei Karten gleichen Werts. Mit einem Paar auf der Hand heisst er «Set», mit einem Paar auf dem Board «Trips».', '4.8 %'],
+  ['Zwei Paare', 'Kh Ks 5c 5d 9s', 'Zwei verschiedene Paare. Zuerst zählt das höhere Paar, dann das tiefere, dann der Kicker.', '23.5 %'],
+  ['Ein Paar', 'Ah Ad Qs 8c 3d', 'Zwei Karten gleichen Werts.', '43.8 %'],
+  ['Höchste Karte', 'Ks Jh 9d 6c 3s', 'Keine Kombination. Es zählt die höchste Karte, dann die nächste usw.', '17.4 %']
+];
+
+const TIER = (() => {
+  const m = {}, set = (t, l) => l.split(' ').forEach(h => { m[h] = t; });
+  set(1, 'AA KK QQ JJ AKs AKo');
+  set(2, 'TT 99 AQs AQo AJs ATs KQs');
+  set(3, '88 77 AJo KQo KJs KTs QJs QTs JTs T9s ATo');
+  set(4, '66 55 44 33 22 A9s A8s A7s A6s A5s A4s A3s A2s KJo QJo JTo K9s Q9s J9s 98s 87s 76s 65s 54s T8s');
+  return m;
+})();
+const RANKS = 'AKQJT98765432';
+function handGrid() {
+  let h = '<div class="hgrid">';
+  for (let i = 0; i < 13; i++) for (let j = 0; j < 13; j++) {
+    const a = RANKS[Math.min(i, j)], b = RANKS[Math.max(i, j)];
+    const k = i === j ? a + a : a + b + (j > i ? 's' : 'o');
+    h += `<span class="hg t${TIER[k] || 0}">${k.replace(/[so]$/, x => `<small>${x}</small>`)}</span>`;
+  }
+  return h + `</div><div class="lgd"><span><i class="hg t1"></i>Premium</span><span><i class="hg t2"></i>Stark</span><span><i class="hg t3"></i>Gut</span><span><i class="hg t4"></i>Spekulativ</span><span><i class="hg t0"></i>Meist folden</span></div>`;
+}
+
+const WIKI = [
+  { grp: 'Nachschlagen', id: 'ranking', icon: '🃏', title: 'Kartenkombinationen', sub: 'Welche Hand schlägt welche', html: () =>
+    `<div class="sub">Von der besten zur schwächsten. Gewertet werden immer die besten 5 Karten aus deinen 2 Handkarten und den 5 Gemeinschaftskarten. Prozent = Wahrscheinlichkeit, diese Hand mit 7 Karten zu haben.</div>` +
+    HANDS.map((x, i) => `<div class="card"><div class="row"><span class="wnr">${i + 1}</span><div class="grow"><div class="ttl">${x[0]}</div></div><span class="mu">${x[3]}</span></div>${cardsHtml(x[1])}<div class="mu">${x[2]}</div></div>`).join('') +
+    tip('Farben haben keinen Rang: ♠ ist nicht besser als ♥. Sind zwei Hände genau gleich, wird der Pot geteilt.') },
+
+  { grp: 'Nachschlagen', id: 'tie', icon: '⚖️', title: 'Gleichstand und Kicker', sub: 'Wer gewinnt bei gleicher Kombination', html: () =>
+    `<div class="card">Haben zwei Spieler dieselbe Kombination, entscheiden die übrigen Karten der besten 5 («Kicker»). Es zählen nie mehr als 5 Karten.</div>
+    <h3>Beispiel 1: Kicker entscheidet</h3><div class="card">Board ${cardsHtml('Ah 9c 7d 4s 2h')}
+    <div class="row"><span class="grow">Anna ${cardsHtml('Ad Kc')}</span><b class="pos">gewinnt</b></div>
+    <div class="row"><span class="grow">Beat ${cardsHtml('As Qd')}</span><b class="neg">verliert</b></div>
+    <div class="mu">Beide haben ein Paar Asse. Annas König schlägt Beats Dame.</div></div>
+    <h3>Beispiel 2: Das Board spielt</h3><div class="card">Board ${cardsHtml('Kh Kd 9s 9c Ac')}
+    <div class="row"><span class="grow">Anna ${cardsHtml('Qs Jh')}</span><b>Split</b></div>
+    <div class="row"><span class="grow">Beat ${cardsHtml('8d 2c')}</span><b>Split</b></div>
+    <div class="mu">Beste Hand beider: K-K-9-9-A vom Board. Die Handkarten spielen nicht mit, der Pot wird geteilt.</div></div>
+    <h3>Beispiel 3: Höhere Strasse</h3><div class="card">Board ${cardsHtml('8c 7d 6s 2h 2c')}
+    <div class="row"><span class="grow">Anna ${cardsHtml('Ts 9h')}</span><b class="pos">gewinnt</b></div>
+    <div class="row"><span class="grow">Beat ${cardsHtml('9d 5c')}</span><b class="neg">verliert</b></div>
+    <div class="mu">Anna hat 10-hoch, Beat 9-hoch.</div></div>
+    <h3>Regeln</h3><div class="card list">
+    <div class="li">Full House: zuerst Drilling, dann Paar vergleichen.</div>
+    <div class="li">Zwei Paare: höheres Paar, tieferes Paar, dann Kicker.</div>
+    <div class="li">Flush und Höchste Karte: Karte für Karte von oben vergleichen.</div>
+    <div class="li">Strasse 5-4-3-2-A ist die tiefste Strasse.</div>
+    <div class="li">Ungerader Chip beim Teilen: an den ersten Spieler links vom Button.</div></div>` },
+
+  { grp: 'Nachschlagen', id: 'start', icon: '🂡', title: 'Starthand-Tabelle', sub: 'Welche zwei Karten spielen', html: () =>
+    `<div class="sub">Richtwert für einen vollen Tisch (8–10 Spieler). s = gleiche Farbe (suited), o = verschiedene Farben (offsuit). Oben rechts suited, unten links offsuit, Diagonale = Paare, T = 10.</div>
+    <div class="card">${handGrid()}</div>
+    <div class="card list"><div class="li"><b>Früh (direkt nach den Blinds):</b> nur Premium und Stark.</div>
+    <div class="li"><b>Mitte:</b> zusätzlich Gut.</div><div class="li"><b>Spät (Cutoff, Button):</b> zusätzlich Spekulativ.</div>
+    <div class="li"><b>Weniger Spieler am Tisch:</b> deutlich lockerer, bei 4–6 Spielern etwa eine Stufe mehr.</div></div>` +
+    tip('Suited bringt nur rund 2–3 % mehr Gewinnchance. K-7 suited bleibt eine schwache Hand.') },
+
+  { grp: 'Nachschlagen', id: 'odds', icon: '🎲', title: 'Wahrscheinlichkeiten', sub: 'Outs, Pot Odds, Duelle', html: () =>
+    `<h3>Regel von 4 und 2</h3><div class="card">Outs = Karten, die deine Hand zur wahrscheinlich besten machen.<br>Nach dem Flop: <b>Outs × 4</b> = Chance bis zum River (beide Karten).<br>Nach dem Turn: <b>Outs × 2</b> = Chance auf dem River.</div>
+    <h3>Typische Draws</h3>` + wtab(['Draw', 'Outs', 'Flop→River', 'Turn→River'], [
+      ['Flush-Draw', 9, '35 %', '20 %'], ['Offene Strasse', 8, '31 %', '17 %'], ['Bauchschuss (Gutshot)', 4, '17 %', '9 %'],
+      ['Zwei Overcards', 6, '24 %', '13 %'], ['Flush + offene Strasse', 15, '54 %', '33 %'], ['Paar zum Set', 2, '8 %', '4 %']]) +
+    `<h3>Pot Odds</h3><div class="card">Lohnt sich das Mitgehen? Nötige Gewinnchance = <b>Einsatz ÷ (Pot + Einsatz)</b>.<br><br>Beispiel: Im Pot liegen 100, der Gegner setzt 50 → Pot 150. Du musst 50 zahlen: 50 ÷ 200 = <b>25 %</b>. Mit einem Flush-Draw auf dem Turn (20 %) ist das knapp zu wenig.</div>
+    <h3>Preflop-Duelle (All-in)</h3>` + wtab(['Situation', 'Beispiel', 'Chance (ca.)'], [
+      ['Höheres gegen tieferes Paar', 'KK – 99', '80 : 20'], ['Paar gegen zwei Overcards', 'QQ – AK', '54 : 46'],
+      ['Paar gegen zwei Undercards', 'JJ – 98', '82 : 18'], ['Zwei Overcards gegen Undercards', 'AK – 98', '63 : 37'],
+      ['Dominiert (gleiche Karte)', 'AK – AQ', '74 : 26'], ['Asse gegen Könige', 'AA – KK', '82 : 18']]) +
+    `<h3>Gut zu wissen</h3><div class="card list"><div class="li">Ein Paar auf der Hand: ca. 1 von 17 Händen.</div><div class="li">Asse auf der Hand: 1 von 221 Händen.</div>
+    <div class="li">Mit einem Paar floppt man ein Set in ca. 12 % der Fälle.</div><div class="li">Zwei suited Karten floppen einen Flush in knapp 1 %, einen Flush-Draw in ca. 11 %.</div></div>` },
+
+  { grp: 'Nachschlagen', id: 'rules', icon: '📜', title: 'Hausregeln und Etikette', sub: 'Was am Tisch gilt', html: () =>
+    `<div class="card list">
+    <div class="li"><b>Ansage zählt:</b> Wer «Call» oder «Raise 400» sagt, ist daran gebunden.</div>
+    <div class="li"><b>Kein String Bet:</b> Chips in einer Bewegung setzen. Wer zuerst callt und dann nachlegt, hat nur gecallt.</div>
+    <div class="li"><b>Ein-Chip-Regel:</b> Ein einzelner grosser Chip ohne Ansage gilt als Call.</div>
+    <div class="li"><b>Mindest-Raise:</b> mindestens so viel wie der letzte Einsatz bzw. die letzte Erhöhung.</div>
+    <div class="li"><b>Kurzes All-in:</b> Ein All-in unter einer vollen Erhöhung eröffnet die Setzrunde nicht neu für Spieler, die schon gehandelt haben.</div>
+    <div class="li"><b>Side Pot:</b> Ein All-in-Spieler kann nur so viel von jedem Gegner gewinnen, wie er selbst eingesetzt hat. Der Rest geht in einen Nebenpot.</div>
+    <div class="li"><b>Showdown:</b> Wer zuletzt gesetzt oder erhöht hat, zeigt zuerst. Ohne Einsatz in der letzten Runde zeigt der erste Spieler links vom Button.</div>
+    <div class="li"><b>Die Karten sprechen:</b> Was auf dem Tisch liegt, zählt, nicht was angesagt wird.</div>
+    <div class="li"><b>Show one, show all:</b> Wer einem Spieler die Karten zeigt, zeigt sie allen.</div>
+    <div class="li"><b>Handeln, wenn man dran ist:</b> Kein Folden oder Setzen vor der Reihe.</div>
+    <div class="li"><b>Karten schützen:</b> Mit einem Chip abdecken. Weggeworfene Karten sind tot.</div>
+    <div class="li"><b>Heads-up:</b> Der Button ist Small Blind, handelt preflop zuerst und nach dem Flop zuletzt.</div>
+    <div class="li"><b>Misdeal:</b> Wird eine der ersten zwei Karten offen gegeben, wird neu gemischt.</div></div>` },
+
+  { grp: 'Nachschlagen', id: 'gloss', icon: '🔤', title: 'Glossar', sub: 'Pokerbegriffe von A bis Z', html: () =>
+    `<div class="card list">${[
+      ['3-Bet', 'Die zweite Erhöhung (Reraise) in einer Setzrunde.'], ['Ante', 'Pflichteinsatz aller (oder nur des Big Blinds) zusätzlich zu den Blinds.'],
+      ['Blinds', 'Pflichteinsätze der zwei Spieler links vom Button (Small und Big Blind).'], ['Board', 'Die 5 offenen Gemeinschaftskarten.'],
+      ['Bubble', 'Der letzte Platz ohne Preisgeld im Turnier.'], ['Button', 'Händler-Position, handelt nach dem Flop zuletzt.'],
+      ['C-Bet', 'Fortsetzungswette: Wer preflop erhöht hat, setzt am Flop erneut.'], ['Check-Raise', 'Zuerst schieben, dann auf eine Wette erhöhen.'],
+      ['Cutoff', 'Platz rechts vom Button.'], ['Draw', 'Unfertige Hand, die noch eine Karte braucht (z. B. Flush-Draw).'],
+      ['Gutshot', 'Strassen-Draw mit einer Lücke in der Mitte (4 Outs).'], ['Heads-up', 'Nur noch zwei Spieler.'],
+      ['ITM', 'In the Money: im Preisgeld.'], ['Kicker', 'Beikarte, die bei gleicher Kombination entscheidet.'],
+      ['Limp', 'Preflop nur den Big Blind mitgehen statt zu erhöhen.'], ['Muck', 'Karten verdeckt wegwerfen.'],
+      ['Nuts', 'Die bestmögliche Hand mit dem aktuellen Board.'], ['Outs', 'Karten, die deine Hand verbessern.'],
+      ['Overcards', 'Handkarten höher als alle Karten auf dem Board.'], ['Position', 'Reihenfolge des Handelns. Spät = Vorteil.'],
+      ['Semi-Bluff', 'Bluff mit einem Draw, der noch gewinnen kann.'], ['Set', 'Drilling aus einem Paar auf der Hand und einer Karte am Board.'],
+      ['Slowplay', 'Starke Hand passiv spielen, um den Gegner nicht zu verscheuchen.'], ['Split Pot', 'Geteilter Pot bei gleicher Hand.'],
+      ['Stack', 'Die Chips eines Spielers.'], ['Suited', 'Beide Handkarten in derselben Farbe.'],
+      ['Tilt', 'Emotionales, schlechtes Spielen nach Verlusten.'], ['Trips', 'Drilling aus einem Paar am Board und einer Handkarte.'],
+      ['UTG', 'Under the Gun: erster Spieler links vom Big Blind.']
+    ].map(([a, b]) => `<div class="li"><span class="grow"><b>${a}</b><div class="mu">${b}</div></span></div>`).join('')}</div>` },
+
+  { grp: 'Pokerschule', id: 'l1', icon: '1️⃣', title: 'Ablauf einer Hand', sub: 'Texas Hold\'em in 5 Minuten', html: () =>
+    `<div class="card"><b>Ziel:</b> Den Pot gewinnen, entweder mit der besten Hand beim Showdown oder weil alle anderen aufgeben.</div>
+    <h3>Ablauf</h3><div class="card list">
+    <div class="li"><span class="wnr">1</span><span class="grow"><b>Blinds:</b> Die zwei Spieler links vom Button setzen Small und Big Blind.</span></div>
+    <div class="li"><span class="wnr">2</span><span class="grow"><b>Preflop:</b> Jeder erhält 2 verdeckte Karten. Erste Setzrunde, beginnend links vom Big Blind.</span></div>
+    <div class="li"><span class="wnr">3</span><span class="grow"><b>Flop:</b> 3 Gemeinschaftskarten offen. Setzrunde ab links vom Button.</span></div>
+    <div class="li"><span class="wnr">4</span><span class="grow"><b>Turn:</b> 4. Karte. Setzrunde.</span></div>
+    <div class="li"><span class="wnr">5</span><span class="grow"><b>River:</b> 5. Karte. Letzte Setzrunde.</span></div>
+    <div class="li"><span class="wnr">6</span><span class="grow"><b>Showdown:</b> Beste 5-Karten-Hand gewinnt. Der Button wandert eins nach links.</span></div></div>
+    <h3>Beispiel</h3><div class="card">Deine Hand ${cardsHtml('Ah Kh')} Board ${cardsHtml('Qh 7h 2c 9s 3h')}<div class="mu">Du hast einen Flush mit Ass hoch («Nut Flush»): Keiner kann einen besseren Flush haben.</div></div>
+    <h3>Aktionen</h3><div class="card list">
+    <div class="li"><b>Check:</b> schieben, wenn noch niemand gesetzt hat.</div><div class="li"><b>Bet:</b> als Erster setzen.</div>
+    <div class="li"><b>Call:</b> mitgehen.</div><div class="li"><b>Raise:</b> erhöhen.</div>
+    <div class="li"><b>Fold:</b> aufgeben, Karten weg.</div><div class="li"><b>All-in:</b> alle Chips setzen.</div></div>` +
+    tip('Du darfst 0, 1 oder 2 deiner Handkarten verwenden.') },
+
+  { grp: 'Pokerschule', id: 'l2', icon: '2️⃣', title: 'Position', sub: 'Warum der Button der beste Platz ist', html: () =>
+    `<div class="card">Wer später handelt, sieht zuerst, was die anderen tun. Das ist die wichtigste Information am Tisch.</div>
+    <h3>Plätze (9 Spieler)</h3><div class="card list">
+    <div class="li"><b>Blinds (SB, BB):</b> schon investiert, aber nach dem Flop zuerst dran. Schlechteste Position.</div>
+    <div class="li"><b>Früh (UTG, UTG+1):</b> viele Spieler kommen noch. Nur starke Hände.</div>
+    <div class="li"><b>Mitte:</b> etwas lockerer.</div>
+    <div class="li"><b>Spät (Hijack, Cutoff, Button):</b> breiteste Auswahl, ideal zum Stehlen der Blinds.</div></div>` +
+    tip('Faustregel: Je näher am Button, desto mehr Hände darfst du spielen. Am Button etwa doppelt so viele wie früh.') },
+
+  { grp: 'Pokerschule', id: 'l3', icon: '3️⃣', title: 'Starthände wählen', sub: 'Weniger Hände, besser spielen', html: () =>
+    `<div class="card">Der häufigste Anfängerfehler: zu viele Hände spielen. Gute Spieler steigen nur bei 15–25 % der Hände ein.</div>
+    <h3>Gute Gewohnheiten</h3><div class="card list">
+    <div class="li"><b>Erhöhen statt limpen:</b> Wer einsteigt, erhöht (etwa 2.5–3 × Big Blind, plus 1 BB pro Limper).</div>
+    <div class="li"><b>Vorsicht mit schwachen Assen:</b> A-7 offsuit verliert oft gegen bessere Asse (dominiert).</div>
+    <div class="li"><b>Kleine Paare</b> spielen auf ein Set: billig mitgehen, ohne Set am Flop meist aufgeben.</div>
+    <div class="li"><b>Suited Connectors</b> (8-7s, 6-5s) brauchen tiefe Stacks und gute Position.</div>
+    <div class="li"><b>Auf eine Erhöhung</b> nur mit deutlich stärkeren Händen weiterspielen.</div></div>
+    <div class="card tap" data-a="wikiOpen" data-id="start"><div class="row"><span class="grow">Starthand-Tabelle ansehen</span><span class="chev">›</span></div></div>` },
+
+  { grp: 'Pokerschule', id: 'l4', icon: '4️⃣', title: 'Flop lesen', sub: 'Wie gut ist meine Hand wirklich', html: () =>
+    `<div class="card">Nach dem Flop kennst du 5 deiner 7 Karten. Frag dich: Was ist die beste mögliche Hand (Nuts)? Welche Draws gibt es?</div>
+    <h3>Trockenes Board</h3><div class="card">${cardsHtml('Kd 7c 2s')}<div class="mu">Keine Strasse, kein Flush möglich. Wer den König hat, liegt meist vorne. Gut zum Bluffen für den Preflop-Erhöher.</div></div>
+    <h3>Nasses Board</h3><div class="card">${cardsHtml('Jh Th 9c')}<div class="mu">Viele Strassen und Flush-Draws. Ein Paar ist hier schwach. Mit starker Hand gross setzen, damit Draws teuer werden.</div></div>
+    <h3>Gepaartes Board</h3><div class="card">${cardsHtml('8s 8d 3c')}<div class="mu">Drilling und Full House möglich, aber selten. Oft hat niemand etwas: wer zuerst setzt, gewinnt den Pot häufig.</div></div>` +
+    tip('Top Pair ist gut, aber kein Monster. Wird auf einem nassen Board viel gesetzt und erhöht, liegst du mit einem Paar oft hinten.') },
+
+  { grp: 'Pokerschule', id: 'l5', icon: '5️⃣', title: 'Setzen und Bluffen', sub: 'Wie viel und warum', html: () =>
+    `<h3>Warum setzen?</h3><div class="card list">
+    <div class="li"><b>Value:</b> Du hast die bessere Hand und willst bezahlt werden.</div>
+    <div class="li"><b>Bluff:</b> Du willst eine bessere Hand zum Aufgeben bringen.</div>
+    <div class="li"><b>Schutz:</b> Draws sollen nicht gratis die nächste Karte sehen.</div></div>
+    <h3>Wie viel?</h3>` + wtab(['Situation', 'Einsatz'], [['Trockenes Board, C-Bet', '⅓ Pot'], ['Normal', '½ – ⅔ Pot'], ['Nasses Board, starke Hand', '¾ Pot – Pot'], ['River mit Monster', '¾ Pot oder mehr']]) +
+    `<h3>Guter Bluff</h3><div class="card list">
+    <div class="li">Wenige Gegner (am besten einer).</div><div class="li">Deine Geschichte passt (du hast preflop erhöht, Board passt zu deiner Hand).</div>
+    <div class="li">Der Gegner kann aufgeben (nicht gegen Spieler, die immer mitgehen).</div>
+    <div class="li">Semi-Bluff mit Draw: Du kannst auch gewinnen, wenn er mitgeht.</div></div>` +
+    tip('In Heimrunden wird viel mitgegangen. Weniger bluffen, starke Hände dafür gross setzen.') },
+
+  { grp: 'Pokerschule', id: 'l6', icon: '6️⃣', title: 'Rechnen am Tisch', sub: 'Outs und Pot Odds anwenden', html: () =>
+    `<div class="card">Mitgehen lohnt sich, wenn deine Gewinnchance grösser ist als der Anteil, den du zahlen musst.</div>
+    <h3>Schritt für Schritt</h3><div class="card list">
+    <div class="li"><span class="wnr">1</span><span class="grow">Outs zählen (z. B. Flush-Draw = 9).</span></div>
+    <div class="li"><span class="wnr">2</span><span class="grow">Chance schätzen: Turn → River 9 × 2 = 18 %.</span></div>
+    <div class="li"><span class="wnr">3</span><span class="grow">Pot Odds: Pot 80, Wette 20 → 20 ÷ 120 = 17 %.</span></div>
+    <div class="li"><span class="wnr">4</span><span class="grow">18 % > 17 % → mitgehen lohnt sich knapp.</span></div></div>
+    <h3>Beispiel</h3><div class="card">Hand ${cardsHtml('Ah Jh')} Board ${cardsHtml('Kh 8h 3c 5s')}<div class="mu">9 Herz-Outs → 18 % auf dem River. Gegner setzt Pot (100 in 100): du zahlst 100 für 300 = 33 %. Folden.</div></div>` +
+    tip('Implied Odds: Triffst du, gewinnst du oft noch mehr. Das erlaubt etwas schlechtere Pot Odds, vor allem bei versteckten Draws.') },
+
+  { grp: 'Pokerschule', id: 'l7', icon: '7️⃣', title: 'Turnierstrategie', sub: 'Stack in Big Blinds denken', html: () =>
+    `<div class="card">Im Turnier steigen die Blinds. Entscheidend ist nicht die Anzahl Chips, sondern wie viele Big Blinds (BB) du hast.</div>` +
+    wtab(['Stack', 'Spielweise'], [['über 40 BB', 'Normal spielen, Hände entwickeln'], ['20–40 BB', 'Aggressiver, Blinds stehlen'], ['10–20 BB', 'Erhöhen oder All-in, kaum noch callen'], ['unter 10 BB', 'Push or Fold: All-in oder weg']]) +
+    `<h3>Phasen</h3><div class="card list">
+    <div class="li"><b>Früh:</b> tight spielen, keine grossen Risiken mit knappen Händen.</div>
+    <div class="li"><b>Mitte (Antes):</b> Blinds und Antes stehlen lohnt sich jetzt mehr.</div>
+    <div class="li"><b>Bubble:</b> Kurze Stacks wollen ins Geld: Druck mit grossem Stack machen, mit mittlerem vorsichtig gegen grosse.</div>
+    <div class="li"><b>Finaltisch / Heads-up:</b> viel lockerer, fast jede Hand spielen.</div></div>` +
+    tip('Ein All-in mit 10 BB von hinterer Position mit A-x, Paaren oder Bildkarten ist meist richtig. Callen eines All-ins braucht eine stärkere Hand als selbst All-in zu gehen.') },
+
+  { grp: 'Pokerschule', id: 'l8', icon: '8️⃣', title: 'Cash Game und Bankroll', sub: 'Geld und Kopf im Griff', html: () =>
+    `<h3>Cash Game</h3><div class="card list">
+    <div class="li">Die Blinds bleiben gleich: Geduld zahlt sich aus.</div>
+    <div class="li">Mit vollem Stack einkaufen und bei Bedarf nachkaufen.</div>
+    <div class="li">Gute Hände nicht slowplayen: Heimrunden zahlen gerne aus.</div></div>
+    <h3>Bankroll und Tilt</h3><div class="card list">
+    <div class="li">Nur Geld einsetzen, dessen Verlust nicht schmerzt.</div>
+    <div class="li">Vorab eine Grenze festlegen (z. B. höchstens 3 Rebuys).</div>
+    <div class="li">Nach einem Bad Beat kurz Pause: Wer wütend spielt, verliert mehr.</div>
+    <div class="li">Entscheidungen beurteilen, nicht Ergebnisse: Ein guter All-in kann verlieren.</div></div>` +
+    tip('Die App zeigt in der Statistik Netto und CHF/h. Erst über viele Abende wird sichtbar, wer wirklich gewinnt.') },
+
+  { grp: 'Pokerschule', id: 'l9', icon: '9️⃣', title: 'Typische Fehler', sub: 'Und wie man sie vermeidet', html: () =>
+    `<div class="card list">
+    <div class="li"><b>Zu viele Hände:</b> «Könnte ja kommen» kostet am meisten.</div>
+    <div class="li"><b>Zu passiv:</b> Callen gewinnt nur beim Showdown, Setzen gewinnt auch, wenn alle aufgeben.</div>
+    <div class="li"><b>Draws überbezahlen:</b> Pot Odds prüfen.</div>
+    <div class="li"><b>Nicht folden können:</b> Ein Paar ist gegen viel Action oft geschlagen.</div>
+    <div class="li"><b>Position ignorieren:</b> Dieselbe Hand ist am Button viel mehr wert als früh.</div>
+    <div class="li"><b>Kicker vergessen:</b> K-3 mit Paar Könige verliert gegen K-J.</div>
+    <div class="li"><b>Board nicht lesen:</b> Vier Herz am Board? Jemand hat vielleicht den Flush.</div>
+    <div class="li"><b>Auf Tilt spielen:</b> Pause machen.</div></div>` }
+];
+
+/* Handbewertung: Karte = Rang*4 + Farbe, Rang 0 = 2 … 12 = Ass */
+const RN = ['2', '3', '4', '5', '6', '7', '8', '9', 'T', 'J', 'Q', 'K', 'A'], SN = ['s', 'h', 'd', 'c'];
+const cStr = c => RN[c >> 2] + SN[c & 3];
+function score5(cs) {
+  const r = cs.map(c => c >> 2).sort((a, b) => b - a);
+  const fl = cs.every(c => (c & 3) === (cs[0] & 3));
+  const cnt = {}; r.forEach(x => { cnt[x] = (cnt[x] || 0) + 1; });
+  const g = Object.keys(cnt).map(Number).sort((a, b) => cnt[b] - cnt[a] || b - a);
+  let st = -1;
+  if (g.length === 5) { if (r[0] - r[4] === 4) st = r[0]; else if (r[0] === 12 && r[1] === 3) st = 3; }
+  let cat, tb = g;
+  if (st >= 0 && fl) { cat = 8; tb = [st]; }
+  else if (cnt[g[0]] === 4) cat = 7;
+  else if (cnt[g[0]] === 3 && cnt[g[1]] === 2) cat = 6;
+  else if (fl) cat = 5;
+  else if (st >= 0) { cat = 4; tb = [st]; }
+  else if (cnt[g[0]] === 3) cat = 3;
+  else if (cnt[g[0]] === 2 && cnt[g[1]] === 2) cat = 2;
+  else if (cnt[g[0]] === 2) cat = 1;
+  else cat = 0;
+  return tb.concat([0, 0, 0, 0, 0]).slice(0, 5).reduce((a, x) => a * 13 + x, cat);
+}
+function best7(cs) {
+  let best = -1, five = null;
+  for (let a = 0; a < 7; a++) for (let b = a + 1; b < 7; b++) {
+    const h = cs.filter((_, i) => i !== a && i !== b), s = score5(h);
+    if (s > best) { best = s; five = h; }
+  }
+  return { s: best, five };
+}
+function handName(s) {
+  const cat = Math.floor(s / 371293);
+  if (cat === 8 && s % 371293 === 12 * 28561) return 'Royal Flush';
+  return ['Höchste Karte', 'Ein Paar', 'Zwei Paare', 'Drilling', 'Strasse', 'Flush', 'Full House', 'Vierling', 'Straight Flush'][cat];
+}
+let QZ = null;
+const QS = { n: 0, ok: 0 };
+function quizNew() {
+  const deck = Array.from({ length: 52 }, (_, i) => i);
+  for (let i = 51; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+  const a = deck.slice(0, 2), b = deck.slice(2, 4), bd = deck.slice(4, 9);
+  const ea = best7(a.concat(bd)), eb = best7(b.concat(bd));
+  QZ = { a, b, bd, ea, eb, win: ea.s > eb.s ? 'a' : eb.s > ea.s ? 'b' : 'split', pick: null };
+}
+function quizHtml() {
+  if (!QZ) quizNew();
+  const q = QZ, cs = l => cardsHtml(l.map(cStr).join(' '));
+  const res = who => {
+    if (!q.pick) return '';
+    const e = q[who === 'a' ? 'ea' : 'eb'];
+    return `<div class="mu">${handName(e.s)}: ${e.five.slice().sort((x, y) => { const n = r => e.five.filter(c => c >> 2 === r).length; return n(y >> 2) - n(x >> 2) || (y >> 2) - (x >> 2); }).map(c => cStr(c).replace('T', '10').replace(/[shdc]/, m => SUITS[m][0] + '\uFE0E')).join(' ')}</div>`;
+  };
+  const btn = (k, l) => `<button class="btn${q.pick ? (q.win === k ? ' bwin' : q.pick === k ? ' blose' : '') : ''}" data-a="quizPick" data-k="${k}"${q.pick ? ' disabled' : ''}>${l}</button>`;
+  let h = `<div class="sub">Wer hat die bessere Hand? ${QS.n ? `Richtig: ${QS.ok} von ${QS.n}` : ''}</div>
+    <div class="card"><div class="lbl">Board</div>${cs(q.bd)}</div>
+    <div class="card"><div class="ttl">Spieler A</div>${cs(q.a)}${res('a')}</div>
+    <div class="card"><div class="ttl">Spieler B</div>${cs(q.b)}${res('b')}</div>
+    <div class="btns">${btn('a', 'A')}${btn('split', 'Split')}${btn('b', 'B')}</div>`;
+  if (q.pick) h += `<div class="banner ${q.pick === q.win ? 'ok' : 'err'}" style="margin-top:12px">${q.pick === q.win ? '✅ Richtig!' : '❌ Falsch.'} ${q.win === 'split' ? 'Gleiche Hand, der Pot wird geteilt.' : `Spieler ${q.win.toUpperCase()} gewinnt.`}</div>
+    <button class="btn pri block big" data-a="quizNext">Nächste Hand</button>`;
+  return h;
+}
+
+Object.assign(VIEWS, {
+  wiki() {
+    let h = '';
+    ['Nachschlagen', 'Pokerschule'].forEach(gp => {
+      h += `<h3>${gp}</h3>` + WIKI.filter(w => w.grp === gp).map(w => `<div class="card tap" data-a="wikiOpen" data-id="${w.id}"><div class="row"><span class="ico">${w.icon}</span><div class="grow"><div class="ttl">${w.title}</div><div class="mu">${w.sub}</div></div><span class="chev">›</span></div></div>`).join('');
+    });
+    h += `<h3>Üben</h3><div class="card tap" data-a="wikiOpen" data-id="quiz"><div class="row"><span class="ico">🎯</span><div class="grow"><div class="ttl">Wer gewinnt?</div><div class="mu">Zufällige Hände vergleichen</div></div><span class="chev">›</span></div></div>`;
+    return { title: 'Wiki', html: h };
+  },
+  wikiPage(c) {
+    if (c.id === 'quiz') return { title: 'Wer gewinnt?', html: quizHtml() };
+    const i = WIKI.findIndex(w => w.id === c.id); if (i < 0) return null;
+    const w = WIKI[i], nx = WIKI[i + 1];
+    let h = w.html();
+    if (nx && nx.grp === w.grp) h += `<button class="btn block" data-a="wikiOpen" data-id="${nx.id}" data-rep="1">Weiter: ${nx.title} ›</button>`;
+    else if (w.grp === 'Pokerschule') h += `<button class="btn pri block" data-a="wikiOpen" data-id="quiz" data-rep="1">🎯 Jetzt üben: Wer gewinnt?</button>`;
+    return { title: w.title, html: `<div class="wk">${h}</div>` };
+  }
+});
+Object.assign(A, {
+  wikiOpen(el) {
+    if (el.dataset.rep) { cur().id = el.dataset.id; render(); window.scrollTo(0, 0); }
+    else go({ v: 'wikiPage', id: el.dataset.id });
+  },
+  quizPick(el) { if (!QZ || QZ.pick) return; QZ.pick = el.dataset.k; QS.n++; if (QZ.pick === QZ.win) QS.ok++; render(); },
+  quizNext() { quizNew(); render(); window.scrollTo(0, 0); }
+});
 
 (async function init() {
   try {

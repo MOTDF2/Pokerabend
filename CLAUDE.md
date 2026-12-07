@@ -24,8 +24,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 29 → nächste 30).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v29` → `pokerrunde-v30`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 30 → nächste 31).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v30` → `pokerrunde-v31`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -90,6 +90,10 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - `tableAdvice` schlägt vor, Reihenfolge: Finaltisch (alle haben an einem Tisch Platz, Plätze neu auslosen) → Tisch auflösen (kleinster Tisch, Spieler auf freie Plätze) → Ausgleichen (Differenz ≥ 2; `balancePairs` ermittelt alle nötigen Wechsel auf einmal, bis höchstens 1 Spieler Unterschied; pro Quelltisch wählbar, wer wechselt). Gespeichert wird erst nach «Übernehmen».
 - Bei mehreren Tischen zeigen «Raus» und «All-in» als Gegner nur Spieler am selben Tisch (`sameTable`).
 - Unter ⋯: Sitzplan mit «Plätze neu auslosen»; pro Spieler «Platz wechseln». Nachgetragene Turniere ohne Tische.
+
+## Wiki und Pokerschule
+- Tab «Wiki» (Ansichten `wiki`, `wikiPage`), Inhalte im Array `WIKI` (`grp`: Nachschlagen / Pokerschule, `id`, `icon`, `title`, `sub`, `html()`), Spielkarten mit `cardsHtml('As Kh …')` (T = 10), Starthand-Raster `handGrid` (Stufen in `TIER`).
+- Übung «Wer gewinnt?» (`quizNew`, `quizHtml`): zufällige Hände, Bewertung mit `best7`/`score5`/`handName`. Zähler nur bis zum Neustart, nichts wird gespeichert.
 
 ## Bedienung und iOS-Erkenntnisse
 - Hilfetexte nicht als Fliesstext, sondern als ⓘ-Knopf (`ib('schlüssel')`, Texte im Objekt `HELP`), der eine kurze Infobox ein- und ausblendet.
