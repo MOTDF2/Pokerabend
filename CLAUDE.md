@@ -24,8 +24,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 25 → nächste 26).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v25` → `pokerrunde-v26`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 26 → nächste 27).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v26` → `pokerrunde-v27`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -43,10 +43,10 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Mitglied: `{ id, name, archived? }`
 - Gruppe: `{ id, name, memberIds, buyIn, sb, bb, chips: [{ color, name, hex, value, count }] }`
 - Abend: `{ id, groupId, start, end, status: 'open'|'closed', mode?, noTime?, location?, blinds: { sb, bb }, chips, tour?, players: [{ memberId, end, left?, joined?, chipCount?, out?, place? }], events, pauses: [{ from, to }] }`
-- Turnier: `mode: 'turnier'` (fehlt = Cash Game). Gruppe hat `tour = { on, fee, chips, levels: [{ sb, bb, min }], ante: { on, type: 'bb'|'all', from }, rebuy: { on, until, max }, payout: { mode: 'auto'|'fix', fix: [%] }, ko, breaks: { on, after: [Level], min }, timer: { on, sound, warn, wake }, addon: { on, fee, chips, at }, bounty: { on, amt }, colorUp }` (Standardwerte über `tourDefaults`). Abend hat eine Kopie ohne `on`, dazu `level` (Index) und `clock: { t, brk }` (Start des laufenden Abschnitts, `brk` = Pausen-Level) und `cu: [Farben]` (Color-up erledigt). Turnier-Kopien in Abenden werden beim Laden und Import mit `tourNorm`/`normSessions` ergänzt. Turnierchips in Punkten, nicht Rappen. Spieler: `out` = Zeitpunkt Ausscheiden, `place` = Schlussplatz, `bounty` = gewonnene Bounties in Rappen (in `end` enthalten; Preisgeld = `end − bounty`, in `sessStats` als `prize`).
+- Turnier: `mode: 'turnier'` (fehlt = Cash Game). Gruppe hat `tour = { on, fee, chips, levels: [{ sb, bb, min }], ante: { on, type: 'bb'|'all', from }, rebuy: { on, until, max }, payout: { mode: 'auto'|'fix', fix: [%] }, ko, breaks: { on, after: [Level], min }, timer: { on, sound, warn, wake }, addon: { on, fee, chips, at }, bounty: { on, amt }, colorUp, tables: { on, seats } }` (Standardwerte über `tourDefaults`). Abend hat eine Kopie ohne `on`, dazu `level` (Index) und `clock: { t, brk }` (Start des laufenden Abschnitts, `brk` = Pausen-Level) `cu: [Farben]` (Color-up erledigt), `tbls: [Tischnummern]` (offene Tische) und `final?` (Finaltisch gebildet). Turnier-Kopien in Abenden werden beim Laden und Import mit `tourNorm`/`normSessions` ergänzt. Turnierchips in Punkten, nicht Rappen. Spieler: `out` = Zeitpunkt Ausscheiden, `place` = Schlussplatz, `bounty` = gewonnene Bounties in Rappen (in `end` enthalten; Preisgeld = `end − bounty`, in `sessStats` als `prize`), `tbl`/`seat` = Tisch und Sitz.
 - `chipCount`: `{ blau: n, rot: n, … }`, nur gesetzt, wenn der Endbetrag per Chipzählung erfasst wurde (zum Wiederherstellen beim Bearbeiten).
 - `META.endMode`: `'amt'` oder `'chips'`, zuletzt gewählte Erfassungsart für Endbeträge.
-- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` `{ type: 'level', lv }` und `{ type: 'break', lv, min }` (Pause nach Level lv+1), `{ type: 'addon', memberId, amount }` (zählt zum Einsatz, nicht als Rebuy)
+- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` `{ type: 'level', lv }` und `{ type: 'break', lv, min }` (Pause nach Level lv+1), `{ type: 'addon', memberId, amount }` (zählt zum Einsatz, nicht als Rebuy), `{ type: 'tables', txt }` (Platzwechsel, Tisch aufgelöst, Finaltisch)
 - Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden und beim Backup-Import (`groupDefaults`, `normChips`).
 
 ## Fachregeln
@@ -68,7 +68,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Neuer Abend: Schritt 1 (Start/Datum, Standort optional, Teilnehmer) → «Weiter» → Schritt 2 (Chipaufteilung pro Spieler und gesamt) → «Starten».
 - Backup-Erinnerung erst nach 365 Tagen.
 
-## Turnier (Etappen 1 bis 3 umgesetzt)
+## Turnier (Etappen 1 bis 4 umgesetzt)
 - Einschalten pro Gruppe unter Einstell. → «Turniermodus». Beim neuen Abend dann Wahl Cash Game / Turnier. Alle Turnier-Einstellungen sind auch im laufenden Turnier änderbar (wirkt nur auf dieses Turnier).
 - Standard: Einsatz CHF 20, Startstack 10'000 Punkte, 12 Levels à 20 min, Big-Blind-Ante ab Level 4, Rebuys bis Ende Level 4 (unbegrenzt), Auszahlung automatisch, Knockouts erfassen.
 - Ante: `bb` = Big-Blind-Ante (BB zahlt für alle, Höhe = BB), `all` = klassisch (jeder, rund 1/8 BB).
@@ -84,7 +84,10 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Color-up-Hinweis (Standard ein): kleinste Chips, wenn ab dem aktuellen Level (in der Pause: ab dem nächsten) alle Blinds und Antes ein Vielfaches des nächstgrösseren Chips sind. «Erledigt» blendet ihn aus.
 - Titel des Turniers zusätzlich: Knockout-König, Bubble. Gruppentitel: Turnier-König (meiste Siege), Geldmaschine (beste ITM-Quote ab 3 Turnieren), Bubble-König. Rekord: Höchste Auszahlung in einem Turnier. ITM und Bubble zählen nach Preisgeld ohne Bounty.
 - Statistik mit Filter Alle / Cash Game / Turniere, Turniertabelle (Siege, ITM, Bubble, Ø Platz). CHF/h und Zeitwerte ohne Turniere.
-- Geplant: Etappe 4 mehrere Tische (bis 18 Spieler, 9 pro Tisch, Ausgleichen nur als Vorschlag).
+- Tische (Standard ein, 9 Plätze pro Tisch, 2–10 einstellbar): Beim Start werden Plätze ausgelost, bei mehr Spielern als Plätzen auf möglichst wenige, gleich grosse Tische verteilt. Eine Person erfasst für alle Tische, die Liste ist nach Tisch und Sitz gruppiert.
+- Fehlende oder doppelte Plätze (Dazustossen, Rebuy, alte Daten) vergibt `fixSeats` automatisch am Tisch mit den wenigsten Spielern; sind alle voll, entsteht ein neuer Tisch.
+- `tableAdvice` schlägt vor, Reihenfolge: Finaltisch (alle haben an einem Tisch Platz, Plätze neu auslosen) → Tisch auflösen (kleinster Tisch, Spieler auf freie Plätze) → Ausgleichen (Differenz ≥ 2, ein Spieler vom vollsten an den kleinsten Tisch, wählbar). Gespeichert wird erst nach «Übernehmen».
+- Unter ⋯: Sitzplan mit «Plätze neu auslosen»; pro Spieler «Platz wechseln». Nachgetragene Turniere ohne Tische.
 
 ## Bedienung und iOS-Erkenntnisse
 - Hilfetexte nicht als Fliesstext, sondern als ⓘ-Knopf (`ib('schlüssel')`, Texte im Objekt `HELP`), der eine kurze Infobox ein- und ausblendet.

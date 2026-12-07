@@ -171,7 +171,7 @@ td.pl{color:var(--pri);font-weight:600}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '25';
+const APP_VERSION = '26';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -313,7 +313,8 @@ const DEFAULT_TOUR = () => ({
   timer: { on: true, sound: true, warn: 1, wake: true },
   addon: { on: false, fee: 2000, chips: 10000, at: 4 },
   bounty: { on: false, amt: 500 },
-  colorUp: true
+  colorUp: true,
+  tables: { on: true, seats: 9 }
 });
 function tourDefaults(t) {
   const d = DEFAULT_TOUR();
@@ -337,6 +338,7 @@ function tourNorm(t) {
   t.addon = Object.assign(d.addon, t.addon || {});
   t.bounty = Object.assign(d.bounty, t.bounty || {});
   if (t.colorUp == null) t.colorUp = true;
+  t.tables = Object.assign(d.tables, t.tables || {});
   return t;
 }
 const normSessions = () => D.sessions.forEach(s => { if (isTour(s) && s.tour) { tourNorm(s.tour); if (!s.tour.clock && s.status === 'open') s.tour.clock = { t: Date.now(), brk: false }; } });
@@ -421,7 +423,7 @@ function bigHtml(s) {
   return `<div class="bigl">${c.brk ? '☕ Pause' : `Level ${i + 1}`}${isPaused(s) ? ' · angehalten' : ''}</div>
     <div class="bigc${warn ? ' warn' : ''}" data-clock>${fClock(r)}</div>
     ${c.brk ? '' : `<div class="bigb">${lvTxt(t, i)}</div>`}
-    <div class="bign">${nxt}</div><div class="bign">${act} von ${s.players.length} Spielern${rebuyOpen(s) && t.rebuy.on ? ` · Rebuys bis Ende Level ${t.rebuy.until}` : ''}</div>
+    <div class="bign">${nxt}</div><div class="bign">${act} von ${s.players.length} Spielern${tablesOn(s) && s.tour.tbls && s.tour.tbls.length > 1 ? ` an ${s.tour.tbls.length} Tischen` : ''}${rebuyOpen(s) && t.rebuy.on ? ` · Rebuys bis Ende Level ${t.rebuy.until}` : ''}</div>
     <div class="bign" style="margin-top:24px;opacity:.6">Tippen zum Schliessen</div>`;
 }
 let warnKey = null;
@@ -490,6 +492,66 @@ function colorUpList(t, from) {
     if (amts.every(a => !a || a % nx === 0)) r.push({ c: cs[k], nx: cs[k + 1] }); else break;
   }
   return r;
+}
+/* ---------- Tische ---------- */
+const tablesOn = s => isTour(s) && !s.noTime && !!s.tour.tables && !!s.tour.tables.on;
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const seatsN = s => s.tour.tables.seats;
+const seatRange = s => Array.from({ length: seatsN(s) }, (_, i) => i + 1);
+// aktive Spieler je offenem Tisch
+function tblOcc(s) {
+  const o = {};
+  (s.tour.tbls || [1]).forEach(t => o[t] = []);
+  s.players.forEach(p => { if (!p.out && o[p.tbl]) o[p.tbl].push(p); });
+  return o;
+}
+const freeSeats = (s, occ, t, skip) => seatRange(s).filter(i => !occ[t].some(p => p.seat === i && p !== skip));
+// freien Platz am Tisch mit den wenigsten Spielern; occ wird ergänzt. Ohne freien Platz: neuer Tisch
+function planSeat(s, occ, not) {
+  let cand = Object.keys(occ).map(Number).filter(t => t !== not && occ[t].length < seatsN(s));
+  if (!cand.length) { const t = Math.max(0, ...Object.keys(occ).map(Number)) + 1; occ[t] = []; cand = [t]; }
+  const min = Math.min(...cand.map(t => occ[t].length)), t = shuffle(cand.filter(x => occ[x].length === min))[0];
+  return { t, seat: shuffle(freeSeats(s, occ, t))[0] };
+}
+// alle aktiven Spieler neu auf möglichst wenige, gleich grosse Tische verteilen
+function drawSeats(s) {
+  const act = shuffle(s.players.filter(p => !p.out)), k = Math.max(1, Math.ceil(act.length / seatsN(s)));
+  s.tour.tbls = Array.from({ length: k }, (_, i) => i + 1);
+  const per = s.tour.tbls.map(() => []);
+  act.forEach((p, i) => per[i % k].push(p));
+  per.forEach((arr, j) => { const seats = shuffle(seatRange(s)); arr.forEach((p, x) => { p.tbl = j + 1; p.seat = seats[x]; }); });
+  delete s.tour.final;
+}
+// fehlende oder doppelte Plätze (Dazustossen, Rebuy, alte Daten) automatisch vergeben
+function fixSeats(s) {
+  if (!tablesOn(s) || s.status !== 'open') return false;
+  if (!s.tour.tbls || !s.tour.tbls.length) { drawSeats(s); return true; }
+  const occ = {}, bad = [];
+  s.tour.tbls.forEach(t => occ[t] = []);
+  s.players.filter(p => !p.out).sort((a, b) => (a.joined || 0) - (b.joined || 0)).forEach(p => {
+    if (occ[p.tbl] && p.seat >= 1 && p.seat <= seatsN(s) && !occ[p.tbl].some(x => x.seat === p.seat)) occ[p.tbl].push(p); else bad.push(p);
+  });
+  bad.forEach(p => { const r = planSeat(s, occ); if (!s.tour.tbls.includes(r.t)) s.tour.tbls.push(r.t); p.tbl = r.t; p.seat = r.seat; occ[r.t].push(p); });
+  return bad.length > 0;
+}
+function tableAdvice(s) {
+  if (!tablesOn(s) || !s.tour.tbls) return null;
+  const occ = tblOcc(s), T = s.tour.tbls, n = T.reduce((a, t) => a + occ[t].length, 0), S = seatsN(s);
+  if (T.length < 2 || n < 2) return null;
+  if (n <= S) return { kind: 'final', n };
+  const srt = T.slice().sort((a, b) => occ[a].length - occ[b].length || b - a);
+  if (n <= S * (T.length - 1)) return { kind: 'break', t: srt[0], k: occ[srt[0]].length };
+  const big = srt[srt.length - 1], small = srt[0];
+  if (occ[big].length - occ[small].length >= 2) return { kind: 'balance', from: big, to: small, a: occ[big].length, b: occ[small].length };
+  return null;
+}
+const seatTxt = (t, seat) => `Tisch ${t} · Sitz ${seat}`;
+// nach Dazustossen/Rebuy: Plätze vergeben und melden
+function seatToast(s, ids) {
+  if (!tablesOn(s) || !fixSeats(s)) return false;
+  save();
+  toast(ids.map(id => { const p = s.players.find(x => x.memberId === id); return p && p.tbl ? `${mName(id)}: ${seatTxt(p.tbl, p.seat)}` : ''; }).filter(Boolean).join(', '));
+  return true;
 }
 function payoutPct(t, n) {
   let p = t.payout.mode === 'fix' && t.payout.fix.length ? t.payout.fix.slice() : n <= 5 ? [100] : n <= 8 ? [65, 35] : n <= 15 ? [50, 30, 20] : [45, 27, 17, 11];
@@ -588,6 +650,8 @@ function tourSettingsHtml(t, isGroup) {
   if (t.bounty.on) h += `<label>Bounty pro Einsatz (CHF, Teil des Einsatzes)<input inputmode="decimal" data-ts="bountyAmt" value="${amtIn(t.bounty.amt)}"></label>
     ${t.ko ? '' : '<div class="mu" style="color:var(--neg)">Knockouts erfassen ist aus: Bounties gehen dann in den Preispool.</div>'}`;
   h += `</div><h3>Color-up${ib('colorUp')}</h3><div class="card">${tg('colorUp', t.colorUp, 'Hinweis anzeigen, wenn kleine Chips nicht mehr gebraucht werden')}`;
+  h += `</div><h3>Tische${ib('tables')}</h3><div class="card">${tg('tblOn', t.tables.on, 'Sitzplätze auslosen, bei vielen Spielern mehrere Tische')}`;
+  if (t.tables.on) h += `<label>Plätze pro Tisch (2–10)<input inputmode="numeric" data-ts="tblSeats" value="${t.tables.seats}"></label>`;
   h += `</div><h3>Auszahlung${ib('payout')}</h3><div class="card"><label>Schema<select data-ts="payMode"><option value="auto" ${t.payout.mode !== 'fix' ? 'selected' : ''}>Automatisch nach Spielerzahl</option><option value="fix" ${t.payout.mode === 'fix' ? 'selected' : ''}>Fest</option></select></label>`;
   h += t.payout.mode === 'fix'
     ? `<label>Prozente pro Platz (z. B. 50 / 30 / 20)<input type="text" data-ts="payFix" value="${t.payout.fix.join(' / ')}" autocomplete="off"></label>`
@@ -597,6 +661,7 @@ function tourSettingsHtml(t, isGroup) {
 }
 
 function tourLiveHtml(s) {
+  if (fixSeats(s)) save();
   const t = s.tour, st = sessStats(s), i = tLv(s), L = t.levels[i];
   const order = tourOrder(s), act = order.filter(p => !p.out), out = order.filter(p => p.out);
   const buys = st.players.reduce((a, p) => a + p.buys.length, 0), adds = st.players.reduce((a, p) => a + p.addon, 0);
@@ -625,13 +690,26 @@ function tourLiveHtml(s) {
   }
   if (pz) h += `<div class="banner" style="cursor:default"><div class="row"><span class="grow">⏸ <b>Pause</b> seit ${fTime(pz.from)}${ib('pause')}</span><button class="btn pri" data-a="resume">▶ Fortsetzen</button></div></div>`;
   if (act.length === 1 && s.players.length > 1) h += `<button class="btn pri block big" data-a="tourFinish">🏆 ${esc(mName(act[0].memberId))} gewinnt: Turnier abschliessen</button>`;
-  act.forEach(pl => {
+  const adv = act.length > 1 ? tableAdvice(s) : null;
+  if (adv) h += `<div class="card"><div class="ttl">${adv.kind === 'final' ? `🏆 Finaltisch${ib('final')}` : adv.kind === 'break' ? `🪑 Tisch ${adv.t} auflösen${ib('tblBreak')}` : `⚖️ Tische ausgleichen${ib('balance')}`}</div>
+    <div class="mu">${adv.kind === 'final' ? `Noch ${adv.n} Spieler: alle an einen Tisch, Plätze neu auslosen.` : adv.kind === 'break' ? `Die ${adv.k} Spieler von Tisch ${adv.t} haben an den übrigen Tischen Platz.` : `Tisch ${adv.from} hat ${adv.a}, Tisch ${adv.to} hat ${adv.b} Spieler. Ein Spieler wechselt.`}</div>
+    <button class="btn pri block" style="margin-top:8px" data-a="tblPlan">Vorschlag ansehen</button></div>`;
+  const multi = tablesOn(s) && t.tbls.length > 1;
+  const pCard = pl => {
     const p = st.map[pl.memberId];
-    h += `<div class="card pc"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}${pl.joined && !s.noTime ? ` <span class="badge">ab ${fTime(pl.joined)}</span>` : ''}</div>
+    return `<div class="card pc"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}${tablesOn(s) && pl.seat ? ` <span class="badge">Sitz ${pl.seat}</span>` : ''}${pl.joined && !s.noTime ? ` <span class="badge">ab ${fTime(pl.joined)}</span>` : ''}</div>
       <div class="mu">${p.buys.length}×${p.addon ? ' + Add-on' : ''} · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO${B ? ` (${NF.format(ko[p.id] * B / 100)})` : ''}` : ''}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
       ${act.length > 1 ? `<button class="sbtn neg" data-a="bust" data-m="${p.id}">Raus</button><button class="sbtn warn" data-a="allin" data-m="${p.id}">All-in</button>` : ''}
       <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
-  });
+  };
+  const bySeat = (a, b) => (a.seat || 99) - (b.seat || 99);
+  if (multi) {
+    const occ = tblOcc(s);
+    t.tbls.forEach(tn => { h += `<h3>Tisch ${tn} · ${occ[tn].length} Spieler</h3>` + occ[tn].slice().sort(bySeat).map(pCard).join(''); });
+  } else {
+    if (tablesOn(s) && t.final && act.length > 1) h += `<h3>Finaltisch</h3>`;
+    h += (tablesOn(s) ? act.slice().sort(bySeat) : act).map(pCard).join('');
+  }
   h += `<button class="btn block" data-a="addPlayers">+ Spieler stösst dazu</button>`;
   if (out.length) {
     h += `<h3>Ausgeschieden</h3>`;
@@ -1091,6 +1169,10 @@ function logHtml(s, collapsed) {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">📶 Level ${e.lv + 1}${isTour(s) ? ': ' + lvTxt(s.tour, e.lv) : ''}</span></div>`;
       return;
     }
+    if (e.type === 'tables') {
+      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">🪑 ${esc(e.txt || '')}</span></div>`;
+      return;
+    }
     if (e.type === 'addon') {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · Add-on ${chf(e.amount)}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
       return;
@@ -1244,6 +1326,10 @@ const HELP = {
   addon: 'Add-on: einmaliger Zukauf von Punkten am Ende der Rebuy-Phase, unabhängig davon, ob man ausgeschieden ist. Jeder Spieler, der noch im Turnier ist, kann es einmal nehmen. Der Preis fliesst in den Preispool.',
   bounty: 'Bounty (Kopfgeld): Ein Teil jedes Einsatzes und Rebuys ist ein Kopfgeld. Wer einen Spieler rauswirft, erhält dessen Bounty sofort gutgeschrieben. Der Sieger erhält zusätzlich seinen eigenen Bounty. Knockouts ohne erfassten Spieler: Bounty geht in den Preispool. Der Rest des Einsatzes bildet den Preispool für die Plätze.',
   colorUp: 'Color-up: Werden die kleinsten Chips für Blinds und Ante nicht mehr gebraucht, tauscht man sie gegen grössere Chips. Reste, die nicht für einen ganzen grossen Chip reichen, werden per Chip-Race verteilt: Jeder Rest-Chip wird gegen eine Karte getauscht, die höchsten Karten erhalten je einen grossen Chip. Niemand scheidet durch das Chip-Race aus.',
+  tables: 'Tische: Beim Start werden die Plätze ausgelost. Sind es mehr Spieler als Plätze pro Tisch, wird auf mehrere gleich grosse Tische verteilt. Eine Person erfasst für alle Tische. Die App schlägt Ausgleichen, Tisch auflösen und Finaltisch vor; geändert wird erst nach «Übernehmen». Sitzplan und Neu-Auslosen unter ⋯.',
+  balance: 'Ausgleichen: Unterscheiden sich zwei Tische um 2 oder mehr Spieler, wechselt ein Spieler vom vollsten an den kleinsten Tisch. Üblich ist der Spieler, der als Nächstes den Big Blind zahlen müsste. Er wählt dann einen freien Platz in ähnlicher Position.',
+  tblBreak: 'Tisch auflösen: Haben alle Spieler an weniger Tischen Platz, wird der kleinste Tisch aufgelöst und seine Spieler auf freie Plätze der übrigen Tische verteilt.',
+  final: 'Finaltisch: Haben alle verbleibenden Spieler an einem Tisch Platz, werden sie zusammengelegt und die Plätze neu ausgelost.',
   pool: 'Preispool: alle Einsätze, Rebuys und Add-ons, mit Bounty ohne die Bounties. Er wird am Schluss nach dem Auszahlungsschema verteilt.',
   kind: 'Filter für die ganze Statistik. Cash Game und Turniere lassen sich in CHF zusammenzählen, CHF/h und Zeit bis Rebuy gelten nur für Cash Games.',
   tourStats: 'ITM (In the Money): Anteil Turniere mit Preisgeld. Bubble: Platz direkt hinter den bezahlten Plätzen. Ø Platz: durchschnittliche Platzierung.',
@@ -1882,6 +1968,7 @@ const A = {
       ${s.status === 'open' ? '<button class="btn block" data-a="tourSet">Turniereinstellungen</button>' : ''}
       <button class="btn block" data-a="editTimes">${s.noTime ? 'Datum & Standort ändern' : 'Zeiten & Standort ändern'}</button>
       <button class="btn block" data-a="showChips">Chipaufteilung anzeigen</button>
+      ${tablesOn(s) && s.status === 'open' ? '<button class="btn block" data-a="seatPlan">Sitzplan</button>' : ''}
       ${s.status === 'closed' ? '<button class="btn block" data-a="shareImg">Als Bild teilen</button><button class="btn block" data-a="exportPdf">Als PDF exportieren</button><button class="btn block" data-a="reopen">Wieder öffnen</button>' : '<button class="btn block" data-a="addPlayers">Spieler stösst dazu</button>'}
       <button class="btn danger block" data-a="delSession">Turnier löschen</button>
       <button class="btn block" data-a="modalClose">Schliessen</button>`);
@@ -1993,7 +2080,8 @@ const A = {
         <div class="li"><span class="grow">Auszahlung ${payTxt(t, n)}</span><span class="num">${pz.map(chf).join(' · ')}</span></div>
         <div class="li"><span class="grow">Level 1</span><span class="num">${lvTxt(t, 0)}</span></div>
         <div class="li"><span class="grow">Ante</span><span class="num">${t.ante.on ? `${t.ante.type === 'all' ? 'klassisch' : 'Big-Blind-Ante'} ab Level ${t.ante.from}` : 'keine'}</span></div>
-        <div class="li"><span class="grow">Rebuys</span><span class="num">${t.rebuy.on ? `bis Ende Level ${t.rebuy.until}${t.rebuy.max ? `, max. ${t.rebuy.max}` : ''}` : 'keine'}</span></div></div>
+        <div class="li"><span class="grow">Rebuys</span><span class="num">${t.rebuy.on ? `bis Ende Level ${t.rebuy.until}${t.rebuy.max ? `, max. ${t.rebuy.max}` : ''}` : 'keine'}</span></div>
+        ${t.tables.on && !ns.past ? (() => { const k = Math.ceil(n / t.tables.seats), a = Math.ceil(n / k), b = Math.floor(n / k); return `<div class="li"><span class="grow">Tische</span><span class="num">${k === 1 ? `1 Tisch, Plätze werden ausgelost` : `${k} Tische à ${a === b ? a : `${a} / ${b}`} Spieler`}</span></div>`; })() : ''}</div>
         ${t.chips.length ? tourChipTable(t, n) : '<div class="mu">Keine Turnierchips definiert (Gruppe → Einstell.).</div>'}
         <div class="note">Anpassen für dieses Turnier: nach dem Start über ⋯ → Turniereinstellungen.</div>
         <div class="mbtns"><button class="btn" data-a="nsBack">Zurück</button><button class="btn pri" data-a="createSession">Starten</button></div>`);
@@ -2026,8 +2114,10 @@ const A = {
     if (ns.loc) s.location = ns.loc;
     if (past) s.noTime = true;
     if (ns.buy) s.players.forEach(p => addBuy(s, p.memberId, buyAmt(s), s.start));
+    if (tablesOn(s)) drawSeats(s);
     D.sessions.push(s); save(); closeModal();
     go({ v: 'session', id: s.id });
+    if (tablesOn(s)) toast(s.tour.tbls.length > 1 ? `${s.tour.tbls.length} Tische, Plätze ausgelost` : 'Plätze ausgelost', 'Sitzplan', () => A.seatPlan());
   },
   openSession: el => go({ v: 'session', id: el.dataset.id }),
   openPlayer: el => go({ v: 'player', id: el.dataset.id, gid: el.dataset.g || null }),
@@ -2045,6 +2135,7 @@ const A = {
     const hasEv = s.events.some(e => e.memberId === m || e.opp === m || e.by === m);
     if (isTour(s)) return modal(`<h2>${esc(mName(m))}</h2>
       ${pl.out ? '<button class="btn pri block" data-a="unbust">Doch nicht raus: zurück ins Turnier</button>' : ''}
+      ${tablesOn(s) && !pl.out && s.status === 'open' ? `<button class="btn block" data-a="seatMove">Platz wechseln${pl.tbl ? ` (jetzt ${seatTxt(pl.tbl, pl.seat)})` : ''}</button>` : ''}
       <label>Zusätzlicher Einsatz (CHF)<input inputmode="decimal" data-f="cAmt" value="${amtIn(s.tour.fee)}"></label>
       <button class="btn block" data-a="buyCustom">Einsatz buchen</button>
       ${hasEv ? `<div class="mu" style="margin:8px 2px">Entfernen nicht möglich${ib('noRemove')}</div>` : '<button class="btn danger block" data-a="removePlayer">Aus Turnier entfernen (irrtümlich erfasst)</button>'}
@@ -2111,14 +2202,14 @@ const A = {
     const now = Date.now();
     if (!M.sel.size) return toast('Bitte mindestens einen Spieler wählen.');
     M.sel.forEach(id => { if (!g.memberIds.includes(id)) g.memberIds.push(id); s.players.push({ memberId: id, end: null, left: null, joined: now }); if (buy) addBuy(s, id, buyAmt(s), now); });
-    save(); closeModal(); render();
+    save(); closeModal(); seatToast(s, [...M.sel]); render();
   },
   addNewPlayer() {
     askText('Neues Mitglied', '', name => {
       const s = S(cur().id), g = G(s.groupId), m = { id: uid(), name }, now = Date.now();
       D.members.push(m); g.memberIds.push(m.id);
       s.players.push({ memberId: m.id, end: null, left: null, joined: now }); addBuy(s, m.id, buyAmt(s), now);
-      save(); render(); toast(`${name} stösst dazu (${isTour(s) ? 'Einsatz' : 'Buy-in'} ${chf(buyAmt(s))})`);
+      save(); if (!seatToast(s, [m.id])) toast(`${name} stösst dazu (${isTour(s) ? 'Einsatz' : 'Buy-in'} ${chf(buyAmt(s))})`); render();
     });
   },
   allin(el) {
@@ -2186,8 +2277,8 @@ const A = {
   tRebuy(el) {
     const s = S(cur().id), m = el.dataset.m, pl = s.players.find(p => p.memberId === m);
     if (!pl || !canRebuy(s, sessStats(s), m)) return toast('Rebuy nicht mehr möglich.');
-    const e = addBuy(s, m, s.tour.fee), was = pl.out; pl.out = null; save(); render();
-    toast(`${mName(m)}: Rebuy ${chf(s.tour.fee)}`, 'Rückgängig', () => { s.events = s.events.filter(x => x !== e); pl.out = was; save(); render(); });
+    const e = addBuy(s, m, s.tour.fee), was = pl.out; pl.out = null; save(); fixSeats(s); render();
+    toast(`${mName(m)}: Rebuy ${chf(s.tour.fee)}${tablesOn(s) && pl.tbl ? ` · ${seatTxt(pl.tbl, pl.seat)}` : ''}`, 'Rückgängig', () => { s.events = s.events.filter(x => x !== e); pl.out = was; save(); render(); });
   },
   lvMove(el) {
     const s = S(cur().id), t = s.tour, open = rebuyOpen(s), d = Number(el.dataset.d), brk = timerOn(s) && clk(s).brk;
@@ -2208,6 +2299,66 @@ const A = {
     t.levels.splice(Number(el.dataset.i), 1);
     if (t.level != null) t.level = Math.min(t.level, t.levels.length - 1);
     save(); render();
+  },
+  seatPlan() {
+    const s = S(cur().id); if (!tablesOn(s)) return;
+    if (fixSeats(s)) save();
+    const occ = tblOcc(s);
+    modal(`<h2>Sitzplan</h2><div class="sub">${s.tour.tbls.length > 1 ? `${s.tour.tbls.length} Tische` : s.tour.final ? 'Finaltisch' : '1 Tisch'} · ${seatsN(s)} Plätze pro Tisch</div>` +
+      s.tour.tbls.map(t => `<div class="lbl">Tisch ${t} · ${occ[t].length} Spieler</div><div class="card list">` + seatRange(s).map(i => { const p = occ[t].find(x => x.seat === i); return `<div class="li"><span class="mu num" style="min-width:52px">Sitz ${i}</span><span class="grow">${p ? `<b>${esc(mName(p.memberId))}</b>` : '<span class="mu">frei</span>'}</span></div>`; }).join('') + `</div>`).join('') +
+      `<button class="btn block" data-a="seatRedraw">Plätze neu auslosen</button><button class="btn block" data-a="modalClose">Schliessen</button>`);
+  },
+  seatRedraw() {
+    const s = S(cur().id);
+    if (!confirm('Alle Plätze neu auslosen? Die Spieler werden gleichmässig auf möglichst wenige Tische verteilt.')) return;
+    drawSeats(s); s.events.push({ id: uid(), t: Date.now(), type: 'tables', txt: `Plätze neu ausgelost (${s.tour.tbls.length} ${s.tour.tbls.length > 1 ? 'Tische' : 'Tisch'})` });
+    save(); render(); A.seatPlan();
+  },
+  seatMove() {
+    const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m), occ = tblOcc(s);
+    modal(`<h2>${esc(mName(M.m))}: Platz wechseln</h2>` + s.tour.tbls.map(t => {
+      const fr = freeSeats(s, occ, t, pl);
+      return `<div class="lbl">Tisch ${t} · ${occ[t].length} Spieler</div><div class="chips">${fr.length ? fr.map(i => `<button class="chip ${pl.tbl === t && pl.seat === i ? 'on' : ''}" data-a="seatMoveSave" data-t="${t}" data-s="${i}">Sitz ${i}</button>`).join('') : '<span class="mu">voll</span>'}</div>`;
+    }).join('') + `<button class="btn block" data-a="modalClose">Abbrechen</button>`);
+  },
+  seatMoveSave(el) {
+    const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m), t = Number(el.dataset.t), seat = Number(el.dataset.s);
+    if (pl.tbl === t && pl.seat === seat) return closeModal();
+    s.events.push({ id: uid(), t: Date.now(), type: 'tables', txt: `${mName(M.m)}: ${pl.tbl ? seatTxt(pl.tbl, pl.seat) : 'ohne Platz'} → ${seatTxt(t, seat)}` });
+    pl.tbl = t; pl.seat = seat; save(); closeModal(); render();
+  },
+  tblPlan(el) {
+    const s = S(cur().id), adv = tableAdvice(s); if (!adv) return toast('Kein Ausgleich nötig.');
+    const occ = tblOcc(s), cp = {};
+    Object.keys(occ).forEach(t => cp[t] = occ[t].slice());
+    let moves = [];
+    if (adv.kind === 'final') {
+      const seats = shuffle(seatRange(s)), keep = Math.min(...s.tour.tbls);
+      moves = shuffle(s.players.filter(p => !p.out)).map((p, i) => ({ p, t: keep, seat: seats[i] }));
+    } else if (adv.kind === 'break') {
+      delete cp[adv.t];
+      moves = shuffle(occ[adv.t]).map(p => { const r = planSeat(s, cp); cp[r.t].push({ seat: r.seat }); return { p, t: r.t, seat: r.seat }; });
+    } else {
+      const who = el && el.dataset.m ? occ[adv.from].find(p => p.memberId === el.dataset.m) : (M.plan && M.plan.kind === 'balance' && M.plan.from === adv.from && occ[adv.from].find(p => p === M.plan.moves[0].p)) || shuffle(occ[adv.from])[0];
+      moves = [{ p: who, t: adv.to, seat: shuffle(freeSeats(s, occ, adv.to))[0] }];
+    }
+    M = { plan: { ...adv, moves } };
+    const title = adv.kind === 'final' ? 'Finaltisch' : adv.kind === 'break' ? `Tisch ${adv.t} auflösen` : 'Tische ausgleichen';
+    let h = `<h2>${title}</h2><div class="sub">Vorschlag, wird erst mit «Übernehmen» gespeichert.</div>`;
+    if (adv.kind === 'balance') h += `<div class="lbl">Wer wechselt von Tisch ${adv.from}?${ib('balance')}</div><div class="chips">${occ[adv.from].slice().sort((a, b) => a.seat - b.seat).map(p => `<button class="chip ${p === moves[0].p ? 'on' : ''}" data-a="tblPlan" data-m="${p.memberId}">${esc(mName(p.memberId))} (${p.seat})</button>`).join('')}</div>`;
+    h += `<div class="card list">` + moves.slice().sort((a, b) => a.t - b.t || a.seat - b.seat).map(x => `<div class="li"><span class="grow"><b>${esc(mName(x.p.memberId))}</b><div class="mu">von ${seatTxt(x.p.tbl, x.p.seat)}</div></span><span class="num">→ ${seatTxt(x.t, x.seat)}</span></div>`).join('') + `</div>`;
+    h += `<div class="mbtns"><button class="btn" data-a="tblPlan">Neu auslosen</button><button class="btn pri" data-a="tblApply">Übernehmen</button></div><button class="btn block" data-a="modalClose">Abbrechen</button>`;
+    modal(h);
+  },
+  tblApply() {
+    const s = S(cur().id), pl = M.plan; if (!pl) return closeModal();
+    pl.moves.forEach(x => { x.p.tbl = x.t; x.p.seat = x.seat; });
+    let txt;
+    if (pl.kind === 'final') { s.tour.tbls = [pl.moves[0].t]; s.tour.final = true; txt = `Finaltisch mit ${pl.moves.length} Spielern`; }
+    else if (pl.kind === 'break') { s.tour.tbls = s.tour.tbls.filter(t => t !== pl.t); pl.moves.forEach(x => { if (!s.tour.tbls.includes(x.t)) s.tour.tbls.push(x.t); }); s.tour.tbls.sort((a, b) => a - b); txt = `Tisch ${pl.t} aufgelöst: ` + pl.moves.map(x => `${mName(x.p.memberId)} → ${seatTxt(x.t, x.seat)}`).join(', '); }
+    else txt = `${mName(pl.moves[0].p.memberId)} wechselt an ${seatTxt(pl.moves[0].t, pl.moves[0].seat)}`;
+    s.events.push({ id: uid(), t: Date.now(), type: 'tables', txt });
+    M = {}; save(); closeModal(); render(); toast(pl.kind === 'final' ? 'Finaltisch gebildet' : 'Gespeichert');
   },
   tAddon(el) {
     const s = S(cur().id), m = el.dataset.m;
@@ -2506,6 +2657,8 @@ document.addEventListener('change', ev => {
     else if (k === 'bountyOn') { t.bounty.on = el.checked; re = true; }
     else if (k === 'bountyAmt') { const v = parseAmt(el.value); if (!(v > 0) || v >= t.fee) return bad('Bounty muss grösser als 0 und kleiner als der Einsatz sein.', amtIn(t.bounty.amt)); t.bounty.amt = v; el.value = amtIn(v); }
     else if (k === 'colorUp') t.colorUp = el.checked;
+    else if (k === 'tblOn') { t.tables.on = el.checked; re = true; }
+    else if (k === 'tblSeats') { const v = int(el.value, 2); if (v == null || v > 10) return bad('2 bis 10 Plätze.', t.tables.seats); t.tables.seats = v; }
     save(); if (re) render(); return;
   }
   if (el.dataset.g || el.dataset.c) {
