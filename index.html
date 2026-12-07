@@ -171,7 +171,7 @@ td.pl{color:var(--pri);font-weight:600}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '24';
+const APP_VERSION = '25';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -310,7 +310,10 @@ const DEFAULT_TOUR = () => ({
   payout: { mode: 'auto', fix: [50, 30, 20] },
   ko: true,
   breaks: { on: true, after: [4, 8], min: 10 },
-  timer: { on: true, sound: true, warn: 1, wake: true }
+  timer: { on: true, sound: true, warn: 1, wake: true },
+  addon: { on: false, fee: 2000, chips: 10000, at: 4 },
+  bounty: { on: false, amt: 500 },
+  colorUp: true
 });
 function tourDefaults(t) {
   const d = DEFAULT_TOUR();
@@ -331,6 +334,9 @@ function tourNorm(t) {
   t.breaks = Object.assign(d.breaks, t.breaks || {});
   if (!Array.isArray(t.breaks.after)) t.breaks.after = [];
   t.timer = Object.assign(d.timer, t.timer || {});
+  t.addon = Object.assign(d.addon, t.addon || {});
+  t.bounty = Object.assign(d.bounty, t.bounty || {});
+  if (t.colorUp == null) t.colorUp = true;
   return t;
 }
 const normSessions = () => D.sessions.forEach(s => { if (isTour(s) && s.tour) { tourNorm(s.tour); if (!s.tour.clock && s.status === 'open') s.tour.clock = { t: Date.now(), brk: false }; } });
@@ -468,6 +474,23 @@ function canRebuy(s, st, m) {
   const mx = s.tour.rebuy.max;
   return !mx || st.map[m].rebuys < mx;
 }
+// Add-on: während Level «at» und der Pause danach, einmal pro Spieler, nur wer noch drin ist
+const addonOpen = s => !!s.tour.addon.on && tLv(s) + 1 === s.tour.addon.at;
+// Bounty: Teil jedes Einsatzes; jeder Knockout bringt einen Bounty, der Sieger behält seinen eigenen
+const bountyOf = s => isTour(s) && s.tour.bounty && s.tour.bounty.on ? s.tour.bounty.amt : 0;
+const bountyTotal = s => bountyOf(s) * s.events.filter(e => e.type === 'buyin').length;
+// Color-up: kleinste Chips, die ab Level «from» für Blinds und Ante nicht mehr nötig sind
+function colorUpList(t, from) {
+  const cs = t.chips.slice().sort((a, b) => a.value - b.value), amts = [];
+  t.levels.forEach((L, j) => { if (j >= from) amts.push(L.sb, L.bb, anteOf(t, j)); });
+  const r = [];
+  if (from >= t.levels.length) return r;
+  for (let k = 0; k < cs.length - 1; k++) {
+    const nx = cs[k + 1].value;
+    if (amts.every(a => !a || a % nx === 0)) r.push({ c: cs[k], nx: cs[k + 1] }); else break;
+  }
+  return r;
+}
 function payoutPct(t, n) {
   let p = t.payout.mode === 'fix' && t.payout.fix.length ? t.payout.fix.slice() : n <= 5 ? [100] : n <= 8 ? [65, 35] : n <= 15 ? [50, 30, 20] : [45, 27, 17, 11];
   p = p.slice(0, Math.max(1, n));
@@ -557,6 +580,14 @@ function tourSettingsHtml(t, isGroup) {
   h += `</div><h3>Rebuys${ib('rebuy')}</h3><div class="card">${tg('rebuyOn', t.rebuy.on, 'Rebuys erlaubt')}`;
   if (t.rebuy.on) h += `<label>Bis Ende Level<input inputmode="numeric" data-ts="rebuyUntil" value="${t.rebuy.until}"></label>
     <label>Rebuys pro Spieler höchstens (leer = unbegrenzt)<input inputmode="numeric" data-ts="rebuyMax" value="${t.rebuy.max || ''}" placeholder="unbegrenzt"></label>`;
+  h += `</div><h3>Add-on${ib('addon')}</h3><div class="card">${tg('addonOn', t.addon.on, 'Add-on anbieten')}`;
+  if (t.addon.on) h += `<label>Preis (CHF)<input inputmode="decimal" data-ts="addonFee" value="${amtIn(t.addon.fee)}"></label>
+    <label>Punkte<input inputmode="numeric" data-ts="addonChips" value="${t.addon.chips}"></label>
+    <label>Während Level (und Pause danach)<input inputmode="numeric" data-ts="addonAt" value="${t.addon.at}"></label>`;
+  h += `</div><h3>Bounty${ib('bounty')}</h3><div class="card">${tg('bountyOn', t.bounty.on, 'Bounty pro Knockout')}`;
+  if (t.bounty.on) h += `<label>Bounty pro Einsatz (CHF, Teil des Einsatzes)<input inputmode="decimal" data-ts="bountyAmt" value="${amtIn(t.bounty.amt)}"></label>
+    ${t.ko ? '' : '<div class="mu" style="color:var(--neg)">Knockouts erfassen ist aus: Bounties gehen dann in den Preispool.</div>'}`;
+  h += `</div><h3>Color-up${ib('colorUp')}</h3><div class="card">${tg('colorUp', t.colorUp, 'Hinweis anzeigen, wenn kleine Chips nicht mehr gebraucht werden')}`;
   h += `</div><h3>Auszahlung${ib('payout')}</h3><div class="card"><label>Schema<select data-ts="payMode"><option value="auto" ${t.payout.mode !== 'fix' ? 'selected' : ''}>Automatisch nach Spielerzahl</option><option value="fix" ${t.payout.mode === 'fix' ? 'selected' : ''}>Fest</option></select></label>`;
   h += t.payout.mode === 'fix'
     ? `<label>Prozente pro Platz (z. B. 50 / 30 / 20)<input type="text" data-ts="payFix" value="${t.payout.fix.join(' / ')}" autocomplete="off"></label>`
@@ -568,23 +599,36 @@ function tourSettingsHtml(t, isGroup) {
 function tourLiveHtml(s) {
   const t = s.tour, st = sessStats(s), i = tLv(s), L = t.levels[i];
   const order = tourOrder(s), act = order.filter(p => !p.out), out = order.filter(p => p.out);
-  const buys = st.players.reduce((a, p) => a + p.buys.length, 0);
-  const avg = act.length ? tStack(t) * buys / act.length : 0;
+  const buys = st.players.reduce((a, p) => a + p.buys.length, 0), adds = st.players.reduce((a, p) => a + p.addon, 0);
+  const avg = act.length ? (tStack(t) * buys + t.addon.chips * adds) / act.length : 0;
+  const B = bountyOf(s), bTot = bountyTotal(s);
   const ko = nightKo(s, st), pz = (s.pauses || []).find(p => !p.to);
-  let h = sessSub(s) + `<div class="sum" data-host><div><div class="mu">Level</div><b>${i + 1}</b></div><div><div class="mu">Preispool${ib('pool')}</div><b class="num">${NF.format(st.pot / 100)}</b></div>${s.noTime ? '' : `<div><div class="mu">Dauer</div><b data-dur>${fDur(st.dur)}</b></div>`}<div><div class="mu">Spieler</div><b>${act.length}<span class="mu">/${s.players.length}</span></b></div></div>`;
+  let h = sessSub(s) + `<div class="sum" data-host><div><div class="mu">Level</div><b>${i + 1}</b></div><div><div class="mu">Preispool${ib('pool')}</div><b class="num">${NF.format((st.pot - bTot) / 100)}</b></div>${s.noTime ? '' : `<div><div class="mu">Dauer</div><b data-dur>${fDur(st.dur)}</b></div>`}<div><div class="mu">Spieler</div><b>${act.length}<span class="mu">/${s.players.length}</span></b></div></div>`;
   if (s.noTime) h = `<div class="mu" style="margin:0 2px 8px">Nachgetragenes Turnier${ib('noTime')}</div>` + h;
   const tOn = timerOn(s), brk = tOn && clk(s).brk;
   const nxt = brk ? (t.levels[i + 1] ? `Danach Level ${i + 2}: ${lvTxt(t, i + 1)}` : '') : (tOn || !s.noTime) && brkAfter(t, i) ? `Danach Pause ${t.breaks.min} min` : t.levels[i + 1] ? `Nächstes: ${lvTxt(t, i + 1)}` : '';
   h += `<div class="card"><div class="row"><button class="sbtn pri" data-a="lvMove" data-d="-1" ${i === 0 && !brk ? 'disabled' : ''} aria-label="Level zurück">‹</button>
     <div class="grow" style="text-align:center">${brk ? `<div class="mu">Nach Level ${i + 1}</div><b style="font-size:19px">☕ Pause ${t.breaks.min} min</b>` : `<div class="mu">Level ${i + 1} von ${t.levels.length} · ${L.min} min</div><b style="font-size:19px">${lvTxt(t, i)}</b>`}${nxt ? `<div class="mu">${nxt}</div>` : ''}</div>
     <button class="sbtn pri" data-a="lvMove" data-d="1" ${i >= t.levels.length - 1 && !brk ? 'disabled' : ''} aria-label="Nächstes Level">›</button></div>${tOn ? clockHtml(s) : ''}
-    <div class="mu" style="margin-top:8px;text-align:center">Ø Stack ${fmtP(avg)}${L.bb ? ` (${Math.round(avg / L.bb)} BB)` : ''} · ${t.rebuy.on ? (rebuyOpen(s) ? `Rebuys bis Ende Level ${t.rebuy.until}` : 'Rebuy-Phase vorbei') : 'ohne Rebuys'}</div></div>`;
+    <div class="mu" style="margin-top:8px;text-align:center">Ø Stack ${fmtP(avg)}${L.bb ? ` (${Math.round(avg / L.bb)} BB)` : ''} · ${t.rebuy.on ? (rebuyOpen(s) ? `Rebuys bis Ende Level ${t.rebuy.until}` : 'Rebuy-Phase vorbei') : 'ohne Rebuys'}${B ? ` · Bounty ${chf(B)} pro KO (${chf(bTot)})` : ''}</div></div>`;
+  if (t.colorUp && s.status === 'open') {
+    const done = t.cu || [], cu = colorUpList(t, brk ? i + 1 : i).filter(x => !done.includes(x.c.color));
+    if (cu.length) h += `<div class="card"><div class="ttl">🎨 Color-up${ib('colorUp')}</div>` + cu.map(x => {
+      const r = x.nx.value / x.c.value;
+      return `<div class="row" style="margin-top:6px"><span class="grow">${esc(x.c.name)} (${fmtP(x.c.value)}) wird nicht mehr gebraucht${Number.isInteger(r) ? `: ${r} ${esc(x.c.name)} = 1 ${esc(x.nx.name)}` : ''}</span><button class="sbtn" data-a="cuDone" data-c="${x.c.color}">Erledigt</button></div>`;
+    }).join('') + `</div>`;
+  }
+  if (addonOpen(s) && act.length > 1) {
+    const took = new Set(s.events.filter(e => e.type === 'addon').map(e => e.memberId));
+    h += `<div class="card"><div class="ttl">➕ Add-on: ${chf(t.addon.fee)} für ${fmtP(t.addon.chips)} Punkte${ib('addon')}</div><div class="mu">Einmal pro Spieler, bis Ende Level ${t.addon.at}${brkAfter(t, t.addon.at - 1) ? ' und Pause' : ''}. Tippen zum Buchen.</div><div class="chips" style="margin-top:8px">`
+      + act.map(pl => `<button class="chip ${took.has(pl.memberId) ? 'on' : ''}" data-a="tAddon" data-m="${pl.memberId}">${took.has(pl.memberId) ? '✓ ' : ''}${esc(mName(pl.memberId))}</button>`).join('') + `</div></div>`;
+  }
   if (pz) h += `<div class="banner" style="cursor:default"><div class="row"><span class="grow">⏸ <b>Pause</b> seit ${fTime(pz.from)}${ib('pause')}</span><button class="btn pri" data-a="resume">▶ Fortsetzen</button></div></div>`;
   if (act.length === 1 && s.players.length > 1) h += `<button class="btn pri block big" data-a="tourFinish">🏆 ${esc(mName(act[0].memberId))} gewinnt: Turnier abschliessen</button>`;
   act.forEach(pl => {
     const p = st.map[pl.memberId];
     h += `<div class="card pc"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}${pl.joined && !s.noTime ? ` <span class="badge">ab ${fTime(pl.joined)}</span>` : ''}</div>
-      <div class="mu">${p.buys.length}× · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO` : ''}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
+      <div class="mu">${p.buys.length}×${p.addon ? ' + Add-on' : ''} · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO${B ? ` (${NF.format(ko[p.id] * B / 100)})` : ''}` : ''}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
       ${act.length > 1 ? `<button class="sbtn neg" data-a="bust" data-m="${p.id}">Raus</button><button class="sbtn warn" data-a="allin" data-m="${p.id}">All-in</button>` : ''}
       <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
   });
@@ -607,13 +651,14 @@ function tourLiveHtml(s) {
 function tourResultHtml(s) {
   const t = s.tour, st = sessStats(s), order = tourOrder(s), ko = nightKo(s, st);
   const medal = ['🥇', '🥈', '🥉'];
-  let h = sessSub(s) + `<div class="tiles">${tile('Preispool', chf(st.pot))}${st.dur == null ? tile('Spieler', st.players.length) : tile('Dauer' + (st.pause >= 60000 ? ' ohne Pausen' : ''), fDur(st.dur))}</div>`;
+  let h = sessSub(s) + `<div class="tiles">${tile(st.players.some(p => p.bounty) ? 'Einsätze total' : 'Preispool', chf(st.pot))}${st.dur == null ? tile('Spieler', st.players.length) : tile('Dauer' + (st.pause >= 60000 ? ' ohne Pausen' : ''), fDur(st.dur))}</div>`;
   if (s.noTime) h += `<div class="mu" style="margin:0 2px 8px">Nachgetragenes Turnier${ib('noTime')}</div>`;
-  h += `<div class="mu" style="margin:0 2px 8px">${st.players.length} Spieler · bis Level ${tLv(s) + 1} · Auszahlung ${payTxt(t, st.players.length)}</div>`;
-  h += `<h3>Resultat</h3><div class="card tw"><table><tr><th>Spieler</th><th>Platz</th><th>Einsätze</th><th>Preisgeld</th><th>Netto</th><th>KOs</th></tr>`;
+  const hasB = st.players.some(p => p.bounty);
+  h += `<div class="mu" style="margin:0 2px 8px">${st.players.length} Spieler · bis Level ${tLv(s) + 1} · Auszahlung ${payTxt(t, st.players.length)}${hasB ? ` · Bounties ${chf(st.players.reduce((a, p) => a + p.bounty, 0))}` : ''}</div>`;
+  h += `<h3>Resultat</h3><div class="card tw"><table><tr><th>Spieler</th><th>Platz</th><th>Einsätze</th><th>Preisgeld</th>${hasB ? '<th>Bounty</th>' : ''}<th>Netto</th><th>KOs</th></tr>`;
   order.forEach(pl => {
     const p = st.map[pl.memberId], pc = pl.place;
-    h += `<tr><td>${pc && pc <= 3 && p.end > 0 ? medal[pc - 1] + ' ' : ''}${esc(mName(p.id))}</td><td>${pc ? pc + '.' : '–'}</td><td>${NF.format(p.buy / 100)}</td><td>${p.end ? NF.format(p.end / 100) : '–'}</td><td class="${cls(p.net)}"><b>${p.net == null ? '–' : sgn(p.net)}</b></td><td>${ko[p.id] || 0}</td></tr>`;
+    h += `<tr><td>${pc && pc <= 3 && p.prize > 0 ? medal[pc - 1] + ' ' : ''}${esc(mName(p.id))}</td><td>${pc ? pc + '.' : '–'}</td><td>${NF.format(p.buy / 100)}</td><td>${p.prize > 0 ? NF.format(p.prize / 100) : '–'}</td>${hasB ? `<td>${p.bounty ? NF.format(p.bounty / 100) : '–'}</td>` : ''}<td class="${cls(p.net)}"><b>${p.net == null ? '–' : sgn(p.net)}</b></td><td>${ko[p.id] || 0}</td></tr>`;
   });
   h += `</table></div>`;
   const tx = settleTx(st.players.map(p => ({ id: p.id, net: p.net || 0 })));
@@ -639,16 +684,18 @@ const isPaused = s => !!(s.pauses && s.pauses.some(p => !p.to));
 function sessStats(s) {
   const end = s.end || Date.now();
   const map = {};
-  s.players.forEach(p => map[p.memberId] = { id: p.memberId, buys: [], buy: 0, rebuys: 0, allins: 0, allinWins: 0, end: p.end ?? null, left: p.left || null, joined: p.joined || null, net: null, hours: 0, ttr: null });
+  s.players.forEach(p => map[p.memberId] = { id: p.memberId, buys: [], buy: 0, rebuys: 0, addon: 0, bounty: p.bounty || 0, allins: 0, allinWins: 0, end: p.end ?? null, left: p.left || null, joined: p.joined || null, net: null, hours: 0, ttr: null });
   s.events.slice().sort((a, b) => a.t - b.t).forEach(e => {
     const p = map[e.memberId]; if (!p) return;
     if (e.type === 'buyin') { p.buys.push(e.t); p.buy += e.amount; }
+    else if (e.type === 'addon') { p.buy += e.amount; p.addon++; }
     else if (e.type === 'allin') { p.allins++; if (e.won) p.allinWins++; }
   });
   const arr = Object.values(map);
   arr.forEach(p => {
     p.rebuys = Math.max(0, p.buys.length - 1);
     if (p.end != null) p.net = p.end - p.buy;
+    p.prize = (p.end || 0) - p.bounty;
     const pe = p.left && p.left > s.start && p.left < end ? p.left : end;
     let st = p.buys.length ? p.buys[0] : s.start;
     if (st < s.start || st > pe) st = s.start;
@@ -658,7 +705,7 @@ function sessStats(s) {
   });
   const pot = arr.reduce((a, p) => a + p.buy, 0);
   const endSum = arr.reduce((a, p) => a + (p.end || 0), 0);
-  return { players: arr, map, pot, endSum, diff: endSum - pot, dur: s.noTime ? null : Math.max(0, end - s.start - pausedMs(s, s.start, end)), pause: s.noTime ? 0 : pausedMs(s, s.start, end) };
+  return { s, players: arr, map, pot, endSum, diff: endSum - pot, dur: s.noTime ? null : Math.max(0, end - s.start - pausedMs(s, s.start, end)), pause: s.noTime ? 0 : pausedMs(s, s.start, end) };
 }
 
 function settleTx(players) {
@@ -701,6 +748,12 @@ function nightTitlesData(st) {
     titleData('🍀', 'Glückspilz', lucky, p => pct(p.allinWins, p.allins))
   ];
   if (unlucky.length) r.push(titleData('🌧️', 'Pechvogel', unlucky, p => pct(p.allinWins, p.allins)));
+  if (isTour(st.s)) {
+    const ko = nightKo(st.s, st), paid = P.filter(p => p.prize > 0).length;
+    const place = p => (st.s.players.find(x => x.memberId === p.id) || {}).place;
+    r.push(titleData('🎯', 'Knockout-König', best(P.filter(p => ko[p.id] > 0), p => ko[p.id], 1), p => `${ko[p.id]} KO`));
+    if (paid && paid < P.length) r.push(titleData('🫧', 'Bubble', P.filter(p => place(p) === paid + 1), p => place(p) + '. Platz'));
+  }
   return r.filter(Boolean);
 }
 function nightTitles(st) {
@@ -721,7 +774,7 @@ function statsOf(list) {
   ss.forEach(s => {
     const st = sessStats(s), tr = isTour(s);
     if (tr) tours++;
-    const paid = tr ? s.players.filter(p => p.end > 0).length : 0;
+    const paid = tr ? st.players.filter(p => p.prize > 0).length : 0;
     if (st.dur != null) { durSum += st.dur; durN++; }
     plSum += st.players.length; potSum += st.pot;
     st.players.forEach(p => {
@@ -734,7 +787,7 @@ function statsOf(list) {
         const pl = s.players.find(x => x.memberId === p.id), pc = pl && pl.place;
         q.tours++;
         if (pc) { q.tPlaces.push(pc); if (pc === 1) q.tWins++; if (pc === paid + 1) q.bubble++; }
-        if (p.end > 0) q.itm++;
+        if (p.prize > 0) q.itm++;
       }
       cum[p.id] = (cum[p.id] || 0) + net;
     });
@@ -1038,6 +1091,10 @@ function logHtml(s, collapsed) {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">📶 Level ${e.lv + 1}${isTour(s) ? ': ' + lvTxt(s.tour, e.lv) : ''}</span></div>`;
       return;
     }
+    if (e.type === 'addon') {
+      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · Add-on ${chf(e.amount)}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
+      return;
+    }
     if (e.type === 'break') {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow">☕ Pause nach Level ${e.lv + 1}${e.min ? ` (${e.min} min)` : ''}</span></div>`;
       return;
@@ -1184,7 +1241,10 @@ const HELP = {
   ko: 'Knockout: Ein Spieler wirft einen anderen raus. Zählt für Knockout-König, Duelle und Rekorde.',
   breaks: 'Pausen-Level: geplante Pause nach den angegebenen Levels. Der Timer zählt die Pause herunter und startet danach das nächste Level. Gut für Color-up (kleine Chips gegen grosse tauschen).',
   timer: 'Blind-Timer: zählt die Restzeit des Levels herunter und schaltet automatisch weiter. ⏸ hält den Timer an (zählt als Pause). −1 / +1 min korrigiert die Restzeit, ↺ startet sie neu, ⛶ zeigt eine Grossanzeige für den Tisch. Ton und Bildschirm-wach funktionieren nur, solange die App offen und im Vordergrund ist. iOS gibt den Ton erst nach einer Berührung frei.',
-  pool: 'Preispool: alle Einsätze und Rebuys. Er wird am Schluss nach dem Auszahlungsschema verteilt.',
+  addon: 'Add-on: einmaliger Zukauf von Punkten am Ende der Rebuy-Phase, unabhängig davon, ob man ausgeschieden ist. Jeder Spieler, der noch im Turnier ist, kann es einmal nehmen. Der Preis fliesst in den Preispool.',
+  bounty: 'Bounty (Kopfgeld): Ein Teil jedes Einsatzes und Rebuys ist ein Kopfgeld. Wer einen Spieler rauswirft, erhält dessen Bounty sofort gutgeschrieben. Der Sieger erhält zusätzlich seinen eigenen Bounty. Knockouts ohne erfassten Spieler: Bounty geht in den Preispool. Der Rest des Einsatzes bildet den Preispool für die Plätze.',
+  colorUp: 'Color-up: Werden die kleinsten Chips für Blinds und Ante nicht mehr gebraucht, tauscht man sie gegen grössere Chips. Reste, die nicht für einen ganzen grossen Chip reichen, werden per Chip-Race verteilt: Jeder Rest-Chip wird gegen eine Karte getauscht, die höchsten Karten erhalten je einen grossen Chip. Niemand scheidet durch das Chip-Race aus.',
+  pool: 'Preispool: alle Einsätze, Rebuys und Add-ons, mit Bounty ohne die Bounties. Er wird am Schluss nach dem Auszahlungsschema verteilt.',
   kind: 'Filter für die ganze Statistik. Cash Game und Turniere lassen sich in CHF zusammenzählen, CHF/h und Zeit bis Rebuy gelten nur für Cash Games.',
   tourStats: 'ITM (In the Money): Anteil Turniere mit Preisgeld. Bubble: Platz direkt hinter den bezahlten Plätzen. Ø Platz: durchschnittliche Platzierung.',
   ties: 'Bei Gleichstand erhalten alle Betroffenen den Titel. Ein Titel erscheint nur, wenn die Bedingung erfüllt ist.'
@@ -1198,7 +1258,9 @@ const TITLE_INFO = {
     ['🏧', 'Bankautomat', 'Meiste Rebuys des Abends.'],
     ['💥', 'Kamikaze', 'Meiste All-ins des Abends.'],
     ['🍀', 'Glückspilz', 'Beste All-in-Quote (Anteil gewonnener All-ins), über 50 %. Erst ab 2 All-ins.'],
-    ['🌧️', 'Pechvogel', 'Schlechteste All-in-Quote, unter 50 %. Erst ab 2 All-ins.']
+    ['🌧️', 'Pechvogel', 'Schlechteste All-in-Quote, unter 50 %. Erst ab 2 All-ins.'],
+    ['🎯', 'Knockout-König', 'Nur Turnier: meiste Knockouts im Turnier.'],
+    ['🫧', 'Bubble', 'Nur Turnier: Platz direkt hinter den bezahlten Plätzen, knapp am Preisgeld vorbei.']
   ],
   group: [
     ['🦈', 'Haifisch', 'Höchste Gesamtbilanz über alle Abende.'],
@@ -1208,7 +1270,10 @@ const TITLE_INFO = {
     ['🍀', 'Glückspilz', 'Beste All-in-Quote über alle Abende, über 50 %. Erst ab 5 All-ins.'],
     ['🌧️', 'Pechvogel', 'Schlechteste All-in-Quote über alle Abende, unter 50 %. Erst ab 5 All-ins.'],
     ['🎯', 'Knockout-König', 'Meiste Knockouts: Ein Gegner ist in einem All-in-Duell gegen diesen Spieler ausgeschieden, egal wer All-in ging. Zählt nur, wenn der Gegner erfasst wurde.'],
-    ['🧊', 'Mr. Konstant', 'Kleinste Schwankung der Ergebnisse (Standardabweichung des Nettos pro Abend). Erst ab 3 Abenden.']
+    ['🧊', 'Mr. Konstant', 'Kleinste Schwankung der Ergebnisse (Standardabweichung des Nettos pro Abend). Erst ab 3 Abenden.'],
+    ['🏅', 'Turnier-König', 'Nur mit Turnieren: meiste Turniersiege.'],
+    ['💸', 'Geldmaschine', 'Nur mit Turnieren: höchster Anteil Turniere mit Preisgeld (ITM). Erst ab 3 Turnieren.'],
+    ['🫧', 'Bubble-König', 'Nur mit Turnieren: am häufigsten knapp am Preisgeld vorbei (Platz direkt hinter den bezahlten).']
   ]
 };
 
@@ -1226,6 +1291,9 @@ function groupTitlesData(X) {
   if (ul.length) r.push(titleData('🌧️', 'Pechvogel (ab 5 All-ins)', ul, q => pct(q.allinWins, q.allins)));
   r.push(titleData('🎯', 'Knockout-König', best(A.filter(q => q.ko > 0), q => q.ko, 1), q => q.ko + ' KOs'));
   r.push(titleData('🧊', 'Mr. Konstant (ab 3 Abenden)', best(A.filter(q => q.sd != null && q.nights >= 3), q => q.sd, -1), q => '± ' + NF.format(q.sd / 100)));
+  r.push(titleData('🏅', 'Turnier-König', best(A.filter(q => q.tWins > 0), q => q.tWins, 1), q => q.tWins + (q.tWins > 1 ? ' Siege' : ' Sieg')));
+  r.push(titleData('💸', 'Geldmaschine (ab 3 Turnieren)', best(A.filter(q => q.tours >= 3 && q.itm > 0), q => q.itm / q.tours, 1), q => pct(q.itm, q.tours) + ' ITM'));
+  r.push(titleData('🫧', 'Bubble-König', best(A.filter(q => q.bubble > 0), q => q.bubble, 1), q => q.bubble + '×'));
   return r.filter(Boolean);
 }
 function duelData(X, q) {
@@ -1264,7 +1332,7 @@ function sessionImage(s) {
   txt([g ? g.name : '', s.location ? '📍 ' + s.location : ''].filter(Boolean).join('  ·  '), PAD, 170, { size: 30, color: '#dcfce7', max: W - 2 * PAD });
   // Kennzahlen
   let y = 250;
-  const kv = [[tr ? 'Preispool' : 'Pot', chf(st.pot)], ['Spieler', String(st.players.length)]];
+  const kv = [[tr ? (st.players.some(p => p.bounty) ? 'Einsätze total' : 'Preispool') : 'Pot', chf(st.pot)], ['Spieler', String(st.players.length)]];
   if (st.dur != null) kv.splice(1, 0, ['Dauer', fDur(st.dur)]);
   const bw = (W - 2 * PAD - (kv.length - 1) * 20) / kv.length;
   kv.forEach(([k, v], i) => {
@@ -1289,9 +1357,9 @@ function sessionImage(s) {
   };
   const medal = ['🥇', '🥈', '🥉'];
   section('Resultat', P, (p, cy, i) => {
-    txt((tr ? p.end > 0 : p.net > 0) && i < 3 ? medal[i] : String(i + 1) + '.', PAD + 30, cy, { size: 30, color: C.mu });
+    txt((tr ? p.prize > 0 : p.net > 0) && i < 3 ? medal[i] : String(i + 1) + '.', PAD + 30, cy, { size: 30, color: C.mu });
     txt(mName(p.id), PAD + 100, cy, { size: 32, w: 600, max: 520 });
-    txt(tr ? (p.end > 0 ? `Preis ${NF.format(p.end / 100)}` : `${p.buys.length}× Einsatz`) : `${p.buys.length}× Buy-in`, W - PAD - 250, cy, { size: 24, color: C.mu, align: 'right' });
+    txt(tr ? (p.end > 0 ? [p.prize > 0 ? `Preis ${NF.format(p.prize / 100)}` : '', p.bounty ? `Bounty ${NF.format(p.bounty / 100)}` : ''].filter(Boolean).join(' + ') : `${p.buys.length}× Einsatz`) : `${p.buys.length}× Buy-in`, W - PAD - 250, cy, { size: 24, color: C.mu, align: 'right' });
     txt(p.net == null ? '–' : sgn(p.net), W - PAD - 28, cy, { size: 34, w: 700, color: nc(p.net), align: 'right' });
   });
   section(tr ? 'Titel des Turniers' : 'Titel des Abends', tt, (t, cy) => {
@@ -1348,13 +1416,14 @@ function groupRecords(X) {
     const who = parts.length > 3 ? `${parts.slice(0, 3).join(', ')} +${parts.length - 3} weitere` : parts.join(', ');
     R.push({ icon, name, val: val(w[0]), who, ids: [...by.keys()].filter(Boolean) });
   };
-  const nets = [], losses = [], rebuys = [], allins = [], kos = [], pots = [], durs = [];
+  const nets = [], losses = [], rebuys = [], allins = [], kos = [], pots = [], durs = [], prz = [];
   X.ss.forEach(s => {
     const st = sessStats(s), when = dS(s.start), ko = nightKo(s, st);
     st.players.forEach(p => {
       if (p.net != null) { nets.push({ id: p.id, v: p.net, when }); losses.push({ id: p.id, v: -p.net, when }); }
       rebuys.push({ id: p.id, v: p.rebuys, when }); allins.push({ id: p.id, v: p.allins, when });
       if (ko[p.id]) kos.push({ id: p.id, v: ko[p.id], when });
+      if (isTour(s) && p.end) prz.push({ id: p.id, v: p.end, when });
     });
     pots.push({ v: st.pot, when });
     if (st.dur != null) durs.push({ v: st.dur, when });
@@ -1365,6 +1434,7 @@ function groupRecords(X) {
   rec('🏧', 'Meiste Rebuys an einem Abend', rebuys, x => x.v + '×', 1);
   rec('💥', 'Meiste All-ins an einem Abend', allins, x => x.v + '×', 1);
   rec('🎯', 'Meiste Knockouts an einem Abend', kos, x => x.v + ' KOs', 1);
+  rec('🏆', 'Höchste Auszahlung in einem Turnier', prz, x => chf(x.v), 1);
   const sk = streaks(X.ss), pl = [], mi = [];
   Object.entries(sk).forEach(([id, o]) => {
     const span = r => r.from === r.to ? dS(r.from) : `${dS(r.from)} – ${dS(r.to)}`;
@@ -1706,7 +1776,7 @@ function sessionPdf(s) {
   d.y = 745;
   const info = [];
   if (s.location) info.push(['Standort', s.location]);
-  info.push([tr ? 'Preispool' : 'Pot', chf(st.pot)], ['Spieler', String(st.players.length)]);
+  info.push([tr ? (st.players.some(p => p.bounty) ? 'Einsätze' : 'Preispool') : 'Pot', chf(st.pot)], ['Spieler', String(st.players.length)]);
   if (tr) info.push(['Einsatz', chf(s.tour.fee)], ['Startstack', fmtP(tStack(s.tour))], ['Level', `bis ${tLv(s) + 1}: ${lvTxt(s.tour, tLv(s))}`], ['Auszahlung', payTxt(s.tour, st.players.length)]);
   else if (s.blinds) info.push(['Blinds', `${NF.format(s.blinds.sb / 100)} / ${NF.format(s.blinds.bb / 100)}`]);
   if (s.noTime) info.push(['Zeit', 'nachgetragen, ohne Uhrzeiten']);
@@ -1719,9 +1789,14 @@ function sessionPdf(s) {
   d.heading('Resultat');
   if (tr) {
     const ko = nightKo(s, st);
-    d.table([{ h: 'Platz', w: 45 }, { h: 'Spieler', w: 150, left: true }, { h: 'Einsätze', w: 55 }, { h: 'Einsatz CHF', w: 75 }, { h: 'Preisgeld CHF', w: 85 }, { h: 'Netto CHF', w: 75 }, { h: 'KOs', w: 40 }],
-      tourOrder(s).map(pl => { const p = st.map[pl.memberId]; return [pl.place ? pl.place + '.' : '-', mName(p.id), String(p.buys.length), NF.format(p.buy / 100), p.end ? NF.format(p.end / 100) : '-',
-        { t: p.net == null ? '-' : sgn(p.net), bold: true, color: nc(p.net) }, String(ko[p.id] || 0)]; }));
+    const hasB = st.players.some(p => p.bounty);
+    const cols = [{ h: 'Platz', w: 40 }, { h: 'Spieler', w: hasB ? 110 : 150, left: true }, { h: 'Einsätze', w: 50 }, { h: 'Einsatz CHF', w: 70 }, { h: 'Preisgeld CHF', w: 80 }];
+    if (hasB) cols.push({ h: 'Bounty CHF', w: 65 });
+    cols.push({ h: 'Netto CHF', w: 75 }, { h: 'KOs', w: 35 });
+    d.table(cols, tourOrder(s).map(pl => { const p = st.map[pl.memberId], r = [pl.place ? pl.place + '.' : '-', mName(p.id), String(p.buys.length) + (p.addon ? '+A' : ''), NF.format(p.buy / 100), p.prize > 0 ? NF.format(p.prize / 100) : '-'];
+        if (hasB) r.push(p.bounty ? NF.format(p.bounty / 100) : '-');
+        return r.concat([{ t: p.net == null ? '-' : sgn(p.net), bold: true, color: nc(p.net) }, String(ko[p.id] || 0)]); }));
+    if (st.players.some(p => p.addon)) { d.text(50, d.y, '+A = mit Add-on.', { size: 8, color: C_MU }); d.y -= 6; }
   } else d.table([{ h: 'Spieler', w: 150 }, { h: 'Buy-ins', w: 55 }, { h: 'Buy-in CHF', w: 75 }, { h: 'Ende CHF', w: 75 }, { h: 'Netto CHF', w: 80 }, { h: 'ROI', w: 60 }],
     P.map(p => [mName(p.id), String(p.buys.length), NF.format(p.buy / 100), p.end == null ? '-' : NF.format(p.end / 100),
       { t: p.net == null ? '-' : sgn(p.net), bold: true, color: nc(p.net) }, p.buy && p.net != null ? pctS(p.net / p.buy) : '-']));
@@ -2134,6 +2209,18 @@ const A = {
     if (t.level != null) t.level = Math.min(t.level, t.levels.length - 1);
     save(); render();
   },
+  tAddon(el) {
+    const s = S(cur().id), m = el.dataset.m;
+    if (s.events.some(e => e.type === 'addon' && e.memberId === m)) return toast(`${mName(m)} hat das Add-on schon. Löschen im Verlauf.`);
+    if (!addonOpen(s)) return toast('Add-on ist nicht mehr möglich.');
+    const e = { id: uid(), t: Date.now(), type: 'addon', memberId: m, amount: s.tour.addon.fee };
+    s.events.push(e); save(); render();
+    toast(`${mName(m)}: Add-on ${chf(e.amount)}`, 'Rückgängig', () => { s.events = s.events.filter(x => x !== e); save(); render(); });
+  },
+  cuDone(el) {
+    const s = S(cur().id), t = s.tour;
+    (t.cu || (t.cu = [])).push(el.dataset.c); save(); render();
+  },
   clkAdj(el) {
     const s = S(cur().id); if (!timerOn(s)) return;
     const d = Number(el.dataset.d), c = clk(s);
@@ -2147,9 +2234,13 @@ const A = {
   tourFinish() {
     const s = S(cur().id), st = sessStats(s), act = s.players.filter(p => !p.out);
     if (act.length !== 1) return toast('Es muss genau ein Spieler übrig sein.');
-    const order = tourOrder(s), pz = prizes(st.pot, payoutPct(s.tour, order.length));
-    if (!confirm(`${mName(act[0].memberId)} gewinnt. Turnier abschliessen und Preispool von ${chf(st.pot)} verteilen?`)) return;
-    order.forEach((p, i) => { p.place = i + 1; p.end = pz[i] || 0; });
+    const order = tourOrder(s), B = bountyOf(s), ko = nightKo(s, st), bw = {};
+    if (B) { order.forEach(p => { bw[p.memberId] = (ko[p.memberId] || 0) * B; }); bw[act[0].memberId] += B; }
+    const bSum = Object.values(bw).reduce((a, v) => a + v, 0), pool = st.pot - bSum;
+    if (pool < 0) return toast('Mehr Bounties als Einsätze: Knockouts im Verlauf prüfen.');
+    const pz = prizes(pool, payoutPct(s.tour, order.length));
+    if (!confirm(`${mName(act[0].memberId)} gewinnt. Turnier abschliessen und Preispool von ${chf(pool)} verteilen?${bSum ? ` Dazu Bounties ${chf(bSum)}.` : ''}`)) return;
+    order.forEach((p, i) => { p.place = i + 1; p.end = (pz[i] || 0) + (bw[p.memberId] || 0); if (bw[p.memberId]) p.bounty = bw[p.memberId]; else delete p.bounty; });
     s.status = 'closed'; s.end = s.noTime ? s.start : Date.now();
     (s.pauses || []).forEach(p => { if (!p.to) p.to = s.end; });
     save(); render(); window.scrollTo(0, 0);
@@ -2191,7 +2282,7 @@ const A = {
   reopen() {
     const s = S(cur().id);
     if (!confirm(isTour(s) ? 'Turnier wieder öffnen? Platzierungen und Preisgeld werden beim erneuten Abschluss neu berechnet.' : 'Abend wieder öffnen? Die Endbeträge bleiben als Vorschlag erhalten.')) return;
-    if (isTour(s)) s.players.forEach(p => { delete p.place; p.end = null; });
+    if (isTour(s)) s.players.forEach(p => { delete p.place; delete p.bounty; p.end = null; });
     if (s.end && !s.noTime && Date.now() - s.end >= 60000) (s.pauses || (s.pauses = [])).push({ from: s.end, to: Date.now() });
     s.status = 'open'; s.end = null; save(); closeModal(); render();
   },
@@ -2199,7 +2290,7 @@ const A = {
     const s = S(cur().id), g = groupDefaults(G(s.groupId));
     if (isTour(s)) return modal(`<h2>Chipaufteilung</h2><div class="sub">Turnier · Level ${tLv(s) + 1}: ${lvTxt(s.tour, tLv(s))}</div>
       ${s.tour.chips.length ? tourChipTable(s.tour, s.players.length) : '<div class="mu">Keine Turnierchips definiert.</div>'}
-      <div class="note">Ein Rebuy gibt einen weiteren Startstack.</div><button class="btn block" data-a="modalClose">Schliessen</button>`);
+      <div class="note">Ein Rebuy gibt einen weiteren Startstack.${s.tour.addon.on ? ` Add-on: ${fmtP(s.tour.addon.chips)} Punkte für ${chf(s.tour.addon.fee)}.` : ''}</div><button class="btn block" data-a="modalClose">Schliessen</button>`);
     const chips = normChips(s.chips || g.chips), n = s.players.filter(p => !p.left).length;
     const bl = s.blinds || { sb: g.sb, bb: g.bb };
     modal(`<h2>Chipaufteilung</h2><div class="sub">${n} Spieler am Tisch · Blinds ${NF.format(bl.sb / 100)} / ${NF.format(bl.bb / 100)}</div>
@@ -2376,7 +2467,7 @@ document.addEventListener('change', ev => {
     const bad = (msg, old) => { toast(msg); el.value = old; };
     let re = false;
     if (k === 'on') { t.on = el.checked; re = true; }
-    else if (k === 'fee') { const v = parseAmt(el.value); if (!(v > 0)) return bad('Ungültiger Betrag.', amtIn(t.fee)); t.fee = v; el.value = amtIn(v); }
+    else if (k === 'fee') { const v = parseAmt(el.value); if (!(v > 0)) return bad('Ungültiger Betrag.', amtIn(t.fee)); t.fee = v; el.value = amtIn(v); if (t.bounty && t.bounty.on && t.bounty.amt >= v) toast('Hinweis: Bounty ist nicht kleiner als der Einsatz.'); }
     else if (k === 'sb' || k === 'bb' || k === 'min') {
       const L = t.levels[i]; if (!L) return;
       const v = int(el.value, 1); if (v == null) return bad('Ungültiger Wert.', L[k]);
@@ -2408,6 +2499,13 @@ document.addEventListener('change', ev => {
     else if (k === 'sound') { t.timer.sound = el.checked; if (el.checked) { audioUnlock(); beep(1, 0.2); } }
     else if (k === 'warn') { const v = int(el.value, 0); if (v == null) return bad('Ungültiger Wert.', t.timer.warn); t.timer.warn = v; }
     else if (k === 'wake') t.timer.wake = el.checked;
+    else if (k === 'addonOn') { t.addon.on = el.checked; re = true; }
+    else if (k === 'addonFee') { const v = parseAmt(el.value); if (!(v > 0)) return bad('Ungültiger Betrag.', amtIn(t.addon.fee)); t.addon.fee = v; el.value = amtIn(v); }
+    else if (k === 'addonChips') { const v = int(el.value, 1); if (v == null) return bad('Ungültiger Wert.', t.addon.chips); t.addon.chips = v; }
+    else if (k === 'addonAt') { const v = int(el.value, 1); if (v == null) return bad('Ungültiges Level.', t.addon.at); t.addon.at = v; }
+    else if (k === 'bountyOn') { t.bounty.on = el.checked; re = true; }
+    else if (k === 'bountyAmt') { const v = parseAmt(el.value); if (!(v > 0) || v >= t.fee) return bad('Bounty muss grösser als 0 und kleiner als der Einsatz sein.', amtIn(t.bounty.amt)); t.bounty.amt = v; el.value = amtIn(v); }
+    else if (k === 'colorUp') t.colorUp = el.checked;
     save(); if (re) render(); return;
   }
   if (el.dataset.g || el.dataset.c) {
