@@ -146,6 +146,7 @@ details>summary{cursor:pointer;color:var(--mu);margin:16px 2px 8px;font-size:14p
 .bigview{position:fixed;inset:0;z-index:60;background:#0b1f14;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;cursor:pointer}
 .bigl{font-size:28px;opacity:.85}.bigc{font-size:min(30vw,200px);font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
 .bigc.warn{color:#f87171}.bigb{font-size:34px;font-weight:700;margin-top:8px}.bign{font-size:20px;opacity:.8;margin-top:10px}
+.bigchips{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 18px;margin-top:18px}.bigchips span{display:flex;align-items:center;gap:6px;font-size:22px}
 .lvrow{display:grid;grid-template-columns:44px 1fr 1fr 56px 30px;gap:6px;align-items:center;margin:6px 0}
 .lvrow input{padding:8px;margin:0;text-align:right}
 .lvrow.chhead span:nth-child(n+2){text-align:right}
@@ -171,7 +172,7 @@ td.pl{color:var(--pri);font-weight:600}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '26';
+const APP_VERSION = '27';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -312,7 +313,7 @@ const DEFAULT_TOUR = () => ({
   breaks: { on: true, after: [4, 8], min: 10 },
   timer: { on: true, sound: true, warn: 1, wake: true },
   addon: { on: false, fee: 2000, chips: 10000, at: 4 },
-  bounty: { on: false, amt: 500 },
+  bounty: { on: false, amt: 500, type: 'fix' },
   colorUp: true,
   tables: { on: true, seats: 9 }
 });
@@ -416,6 +417,11 @@ function clockHtml(s) {
     <div class="row clkbar"><button class="sbtn" data-a="clkAdj" data-d="-1">−1 min</button><button class="sbtn" data-a="clkAdj" data-d="0" aria-label="Neu starten">↺</button><button class="sbtn" data-a="clkAdj" data-d="1">+1 min</button>
     <button class="sbtn pri" data-a="${isPaused(s) ? 'resume' : 'pause'}">${isPaused(s) ? '▶' : '⏸'}</button><button class="sbtn" data-a="bigOpen" aria-label="Grossanzeige">⛶</button></div>`;
 }
+// Chips mit Punktwert, ohne bereits ersetzte (Color-up erledigt)
+function bigChips(t) {
+  const cs = t.chips.filter(c => !(t.cu || []).includes(c.color)).sort((a, b) => a.value - b.value);
+  return cs.length ? `<div class="bigchips">${cs.map(c => `<span>${chipSvg(c.color, 40)}<b>${fmtP(c.value)}</b></span>`).join('')}</div>` : '';
+}
 function bigHtml(s) {
   const t = s.tour, i = tLv(s), c = clk(s), r = remain(s), warn = t.timer.warn > 0 && r <= t.timer.warn * 60000;
   const act = s.players.filter(p => !p.out).length;
@@ -423,7 +429,7 @@ function bigHtml(s) {
   return `<div class="bigl">${c.brk ? '☕ Pause' : `Level ${i + 1}`}${isPaused(s) ? ' · angehalten' : ''}</div>
     <div class="bigc${warn ? ' warn' : ''}" data-clock>${fClock(r)}</div>
     ${c.brk ? '' : `<div class="bigb">${lvTxt(t, i)}</div>`}
-    <div class="bign">${nxt}</div><div class="bign">${act} von ${s.players.length} Spielern${tablesOn(s) && s.tour.tbls && s.tour.tbls.length > 1 ? ` an ${s.tour.tbls.length} Tischen` : ''}${rebuyOpen(s) && t.rebuy.on ? ` · Rebuys bis Ende Level ${t.rebuy.until}` : ''}</div>
+    <div class="bign">${nxt}</div>${bigChips(t)}<div class="bign">${act} von ${s.players.length} Spielern${tablesOn(s) && s.tour.tbls && s.tour.tbls.length > 1 ? ` an ${s.tour.tbls.length} Tischen` : ''}${rebuyOpen(s) && t.rebuy.on ? ` · Rebuys bis Ende Level ${t.rebuy.until}` : ''}</div>
     <div class="bign" style="margin-top:24px;opacity:.6">Tippen zum Schliessen</div>`;
 }
 let warnKey = null;
@@ -481,6 +487,30 @@ const addonOpen = s => !!s.tour.addon.on && tLv(s) + 1 === s.tour.addon.at;
 // Bounty: Teil jedes Einsatzes; jeder Knockout bringt einen Bounty, der Sieger behält seinen eigenen
 const bountyOf = s => isTour(s) && s.tour.bounty && s.tour.bounty.on ? s.tour.bounty.amt : 0;
 const bountyTotal = s => bountyOf(s) * s.events.filter(e => e.type === 'buyin').length;
+const isPko = s => !!bountyOf(s) && s.tour.bounty.type === 'pko';
+// Wer hat bei diesem Ereignis rausgeworfen?
+function bustKiller(e) {
+  if (e.type === 'bust') return e.by || null;
+  if (e.type === 'allin' && e.won && e.oppBust) return e.memberId;
+  if (e.type === 'allin' && !e.won && e.bust !== false) return e.opp || null;
+  return null;
+}
+// Bounties chronologisch: cash = ausbezahlt, head = aktuelles Kopfgeld. Fix: ganzes Kopfgeld an den Rauswerfer.
+// PKO: Hälfte bar, Hälfte auf das eigene Kopfgeld. Ohne Rauswerfer: in den Preispool. Sieger: eigenes Kopfgeld.
+function bountyCalc(s, winner) {
+  const B = bountyOf(s), pko = isPko(s), cash = {}, head = {};
+  if (!B) return { cash, head };
+  s.players.forEach(p => { cash[p.memberId] = 0; head[p.memberId] = 0; });
+  s.events.slice().sort((a, b) => a.t - b.t).forEach(e => {
+    if (e.type === 'buyin' && head[e.memberId] != null) { head[e.memberId] += B; return; }
+    const v = bustVictim(e); if (!v || head[v] == null) return;
+    const k = bustKiller(e), h = head[v]; head[v] = 0;
+    if (!k || head[k] == null || k === v) return;
+    if (pko) { const c = Math.floor(h / 2); cash[k] += c; head[k] += h - c; } else cash[k] += h;
+  });
+  if (winner && head[winner] != null) { cash[winner] += head[winner]; head[winner] = 0; }
+  return { cash, head };
+}
 // Color-up: kleinste Chips, die ab Level «from» für Blinds und Ante nicht mehr nötig sind
 function colorUpList(t, from) {
   const cs = t.chips.slice().sort((a, b) => a.value - b.value), amts = [];
@@ -647,7 +677,8 @@ function tourSettingsHtml(t, isGroup) {
     <label>Punkte<input inputmode="numeric" data-ts="addonChips" value="${t.addon.chips}"></label>
     <label>Während Level (und Pause danach)<input inputmode="numeric" data-ts="addonAt" value="${t.addon.at}"></label>`;
   h += `</div><h3>Bounty${ib('bounty')}</h3><div class="card">${tg('bountyOn', t.bounty.on, 'Bounty pro Knockout')}`;
-  if (t.bounty.on) h += `<label>Bounty pro Einsatz (CHF, Teil des Einsatzes)<input inputmode="decimal" data-ts="bountyAmt" value="${amtIn(t.bounty.amt)}"></label>
+  if (t.bounty.on) h += `<label>Art<select data-ts="bountyType"><option value="fix" ${t.bounty.type !== 'pko' ? 'selected' : ''}>Fix (ganzer Bounty an den Rauswerfer)</option><option value="pko" ${t.bounty.type === 'pko' ? 'selected' : ''}>Progressiv (PKO): halb bar, halb aufs eigene Kopfgeld</option></select></label>
+    <label>${t.bounty.type === 'pko' ? 'Start-Bounty' : 'Bounty'} pro Einsatz (CHF, Teil des Einsatzes)<input inputmode="decimal" data-ts="bountyAmt" value="${amtIn(t.bounty.amt)}"></label>
     ${t.ko ? '' : '<div class="mu" style="color:var(--neg)">Knockouts erfassen ist aus: Bounties gehen dann in den Preispool.</div>'}`;
   h += `</div><h3>Color-up${ib('colorUp')}</h3><div class="card">${tg('colorUp', t.colorUp, 'Hinweis anzeigen, wenn kleine Chips nicht mehr gebraucht werden')}`;
   h += `</div><h3>Tische${ib('tables')}</h3><div class="card">${tg('tblOn', t.tables.on, 'Sitzplätze auslosen, bei vielen Spielern mehrere Tische')}`;
@@ -666,7 +697,7 @@ function tourLiveHtml(s) {
   const order = tourOrder(s), act = order.filter(p => !p.out), out = order.filter(p => p.out);
   const buys = st.players.reduce((a, p) => a + p.buys.length, 0), adds = st.players.reduce((a, p) => a + p.addon, 0);
   const avg = act.length ? (tStack(t) * buys + t.addon.chips * adds) / act.length : 0;
-  const B = bountyOf(s), bTot = bountyTotal(s);
+  const B = bountyOf(s), bTot = bountyTotal(s), bc = bountyCalc(s);
   const ko = nightKo(s, st), pz = (s.pauses || []).find(p => !p.to);
   let h = sessSub(s) + `<div class="sum" data-host><div><div class="mu">Level</div><b>${i + 1}</b></div><div><div class="mu">Preispool${ib('pool')}</div><b class="num">${NF.format((st.pot - bTot) / 100)}</b></div>${s.noTime ? '' : `<div><div class="mu">Dauer</div><b data-dur>${fDur(st.dur)}</b></div>`}<div><div class="mu">Spieler</div><b>${act.length}<span class="mu">/${s.players.length}</span></b></div></div>`;
   if (s.noTime) h = `<div class="mu" style="margin:0 2px 8px">Nachgetragenes Turnier${ib('noTime')}</div>` + h;
@@ -675,7 +706,7 @@ function tourLiveHtml(s) {
   h += `<div class="card"><div class="row"><button class="sbtn pri" data-a="lvMove" data-d="-1" ${i === 0 && !brk ? 'disabled' : ''} aria-label="Level zurück">‹</button>
     <div class="grow" style="text-align:center">${brk ? `<div class="mu">Nach Level ${i + 1}</div><b style="font-size:19px">☕ Pause ${t.breaks.min} min</b>` : `<div class="mu">Level ${i + 1} von ${t.levels.length} · ${L.min} min</div><b style="font-size:19px">${lvTxt(t, i)}</b>`}${nxt ? `<div class="mu">${nxt}</div>` : ''}</div>
     <button class="sbtn pri" data-a="lvMove" data-d="1" ${i >= t.levels.length - 1 && !brk ? 'disabled' : ''} aria-label="Nächstes Level">›</button></div>${tOn ? clockHtml(s) : ''}
-    <div class="mu" style="margin-top:8px;text-align:center">Ø Stack ${fmtP(avg)}${L.bb ? ` (${Math.round(avg / L.bb)} BB)` : ''} · ${t.rebuy.on ? (rebuyOpen(s) ? `Rebuys bis Ende Level ${t.rebuy.until}` : 'Rebuy-Phase vorbei') : 'ohne Rebuys'}${B ? ` · Bounty ${chf(B)} pro KO (${chf(bTot)})` : ''}</div></div>`;
+    <div class="mu" style="margin-top:8px;text-align:center">Ø Stack ${fmtP(avg)}${L.bb ? ` (${Math.round(avg / L.bb)} BB)` : ''} · ${t.rebuy.on ? (rebuyOpen(s) ? `Rebuys bis Ende Level ${t.rebuy.until}` : 'Rebuy-Phase vorbei') : 'ohne Rebuys'}${B ? ` · ${isPko(s) ? `PKO, Start-Bounty ${chf(B)}` : `Bounty ${chf(B)} pro KO`} (${chf(bTot)})` : ''}</div></div>`;
   if (t.colorUp && s.status === 'open') {
     const done = t.cu || [], cu = colorUpList(t, brk ? i + 1 : i).filter(x => !done.includes(x.c.color));
     if (cu.length) h += `<div class="card"><div class="ttl">🎨 Color-up${ib('colorUp')}</div>` + cu.map(x => {
@@ -698,7 +729,7 @@ function tourLiveHtml(s) {
   const pCard = pl => {
     const p = st.map[pl.memberId];
     return `<div class="card pc"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}${tablesOn(s) && pl.seat ? ` <span class="badge">Sitz ${pl.seat}</span>` : ''}${pl.joined && !s.noTime ? ` <span class="badge">ab ${fTime(pl.joined)}</span>` : ''}</div>
-      <div class="mu">${p.buys.length}×${p.addon ? ' + Add-on' : ''} · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO${B ? ` (${NF.format(ko[p.id] * B / 100)})` : ''}` : ''}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
+      <div class="mu">${p.buys.length}×${p.addon ? ' + Add-on' : ''} · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO${B && bc.cash[p.id] ? ` (${NF.format(bc.cash[p.id] / 100)})` : ''}` : ''}${isPko(s) ? ` · Kopfgeld ${NF.format(bc.head[p.id] / 100)}` : ''}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
       ${act.length > 1 ? `<button class="sbtn neg" data-a="bust" data-m="${p.id}">Raus</button><button class="sbtn warn" data-a="allin" data-m="${p.id}">All-in</button>` : ''}
       <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
   };
@@ -1324,7 +1355,7 @@ const HELP = {
   breaks: 'Pausen-Level: geplante Pause nach den angegebenen Levels. Der Timer zählt die Pause herunter und startet danach das nächste Level. Gut für Color-up (kleine Chips gegen grosse tauschen).',
   timer: 'Blind-Timer: zählt die Restzeit des Levels herunter und schaltet automatisch weiter. ⏸ hält den Timer an (zählt als Pause). −1 / +1 min korrigiert die Restzeit, ↺ startet sie neu, ⛶ zeigt eine Grossanzeige für den Tisch. Ton und Bildschirm-wach funktionieren nur, solange die App offen und im Vordergrund ist. iOS gibt den Ton erst nach einer Berührung frei.',
   addon: 'Add-on: einmaliger Zukauf von Punkten am Ende der Rebuy-Phase, unabhängig davon, ob man ausgeschieden ist. Jeder Spieler, der noch im Turnier ist, kann es einmal nehmen. Der Preis fliesst in den Preispool.',
-  bounty: 'Bounty (Kopfgeld): Ein Teil jedes Einsatzes und Rebuys ist ein Kopfgeld. Wer einen Spieler rauswirft, erhält dessen Bounty sofort gutgeschrieben. Der Sieger erhält zusätzlich seinen eigenen Bounty. Knockouts ohne erfassten Spieler: Bounty geht in den Preispool. Der Rest des Einsatzes bildet den Preispool für die Plätze.',
+  bounty: 'Bounty (Kopfgeld): Ein Teil jedes Einsatzes und Rebuys ist ein Kopfgeld. Wer einen Spieler rauswirft, erhält dessen Bounty sofort gutgeschrieben. Der Sieger erhält zusätzlich seinen eigenen Bounty. Progressiv (PKO): Der Rauswerfer erhält die Hälfte des Kopfgelds bar, die andere Hälfte kommt auf sein eigenes Kopfgeld. Wer viele rauswirft, ist also mehr wert. Bei einem Rebuy startet das Kopfgeld wieder beim Start-Bounty. Knockouts ohne erfassten Spieler: Bounty geht in den Preispool. Der Rest des Einsatzes bildet den Preispool für die Plätze.',
   colorUp: 'Color-up: Werden die kleinsten Chips für Blinds und Ante nicht mehr gebraucht, tauscht man sie gegen grössere Chips. Reste, die nicht für einen ganzen grossen Chip reichen, werden per Chip-Race verteilt: Jeder Rest-Chip wird gegen eine Karte getauscht, die höchsten Karten erhalten je einen grossen Chip. Niemand scheidet durch das Chip-Race aus.',
   tables: 'Tische: Beim Start werden die Plätze ausgelost. Sind es mehr Spieler als Plätze pro Tisch, wird auf mehrere gleich grosse Tische verteilt. Eine Person erfasst für alle Tische. Die App schlägt Ausgleichen, Tisch auflösen und Finaltisch vor; geändert wird erst nach «Übernehmen». Sitzplan und Neu-Auslosen unter ⋯.',
   balance: 'Ausgleichen: Unterscheiden sich zwei Tische um 2 oder mehr Spieler, wechselt ein Spieler vom vollsten an den kleinsten Tisch. Üblich ist der Spieler, der als Nächstes den Big Blind zahlen müsste. Er wählt dann einen freien Platz in ähnlicher Position.',
@@ -2385,8 +2416,7 @@ const A = {
   tourFinish() {
     const s = S(cur().id), st = sessStats(s), act = s.players.filter(p => !p.out);
     if (act.length !== 1) return toast('Es muss genau ein Spieler übrig sein.');
-    const order = tourOrder(s), B = bountyOf(s), ko = nightKo(s, st), bw = {};
-    if (B) { order.forEach(p => { bw[p.memberId] = (ko[p.memberId] || 0) * B; }); bw[act[0].memberId] += B; }
+    const order = tourOrder(s), bw = bountyCalc(s, act[0].memberId).cash;
     const bSum = Object.values(bw).reduce((a, v) => a + v, 0), pool = st.pot - bSum;
     if (pool < 0) return toast('Mehr Bounties als Einsätze: Knockouts im Verlauf prüfen.');
     const pz = prizes(pool, payoutPct(s.tour, order.length));
@@ -2406,7 +2436,11 @@ const A = {
     const s = S(cur().id), p = (s.pauses || []).find(x => !x.to);
     if (!p) return;
     p.to = Date.now();
-    if (p.to - p.from < 60000) s.pauses = s.pauses.filter(x => x !== p);
+    if (p.to - p.from < 60000) {
+      // kurze Pause wird nicht gespeichert: Timer um die angehaltene Zeit verschieben, damit er nicht springt
+      s.pauses = s.pauses.filter(x => x !== p);
+      if (isTour(s) && s.tour.clock) { const c = s.tour.clock; c.t += Math.max(0, p.to - Math.max(p.from, c.t)); }
+    }
     save(); render(); toast(`Weiter nach ${fDur(p.to - p.from)} Pause`);
   },
   endMode(el) {
@@ -2655,6 +2689,7 @@ document.addEventListener('change', ev => {
     else if (k === 'addonChips') { const v = int(el.value, 1); if (v == null) return bad('Ungültiger Wert.', t.addon.chips); t.addon.chips = v; }
     else if (k === 'addonAt') { const v = int(el.value, 1); if (v == null) return bad('Ungültiges Level.', t.addon.at); t.addon.at = v; }
     else if (k === 'bountyOn') { t.bounty.on = el.checked; re = true; }
+    else if (k === 'bountyType') { t.bounty.type = el.value === 'pko' ? 'pko' : 'fix'; re = true; }
     else if (k === 'bountyAmt') { const v = parseAmt(el.value); if (!(v > 0) || v >= t.fee) return bad('Bounty muss grösser als 0 und kleiner als der Einsatz sein.', amtIn(t.bounty.amt)); t.bounty.amt = v; el.value = amtIn(v); }
     else if (k === 'colorUp') t.colorUp = el.checked;
     else if (k === 'tblOn') { t.tables.on = el.checked; re = true; }
