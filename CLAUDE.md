@@ -24,8 +24,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.21 → nächste 1.22).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v22` → `pokerrunde-v23`).
+1. `APP_VERSION` in `index.html` erhöhen (aktuell 1.22 → nächste 1.23).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v23` → `pokerrunde-v24`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -42,14 +42,15 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - `D = { members, groups, sessions }`
 - Mitglied: `{ id, name, archived? }`
 - Gruppe: `{ id, name, memberIds, buyIn, sb, bb, chips: [{ color, name, hex, value, count }] }`
-- Abend: `{ id, groupId, start, end, status: 'open'|'closed', noTime?, location?, blinds: { sb, bb }, chips, players: [{ memberId, end, left?, joined?, chipCount? }], events, pauses: [{ from, to }] }`
+- Abend: `{ id, groupId, start, end, status: 'open'|'closed', mode?, noTime?, location?, blinds: { sb, bb }, chips, tour?, players: [{ memberId, end, left?, joined?, chipCount?, out?, place? }], events, pauses: [{ from, to }] }`
+- Turnier: `mode: 'turnier'` (fehlt = Cash Game). Gruppe hat `tour = { on, fee, chips, levels: [{ sb, bb, min }], ante: { on, type: 'bb'|'all', from }, rebuy: { on, until, max }, payout: { mode: 'auto'|'fix', fix: [%] }, ko }` (Standardwerte über `tourDefaults`). Abend hat eine Kopie ohne `on`, dazu `level` (Index). Turnierchips in Punkten, nicht Rappen. Spieler: `out` = Zeitpunkt Ausscheiden, `place` = Schlussplatz.
 - `chipCount`: `{ blau: n, rot: n, … }`, nur gesetzt, wenn der Endbetrag per Chipzählung erfasst wurde (zum Wiederherstellen beim Bearbeiten).
 - `META.endMode`: `'amt'` oder `'chips'`, zuletzt gewählte Erfassungsart für Endbeträge.
-- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`
+- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` und `{ type: 'level', lv }`
 - Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden und beim Backup-Import (`groupDefaults`, `normChips`).
 
 ## Fachregeln
-- Nur Cash Game. Netto = Endbetrag − Summe Buy-ins. Kontrollsumme: Summe Endbeträge = Summe Buy-ins.
+- Cash Game und Turnier. Netto = Endbetrag − Summe Buy-ins (im Turnier: Preisgeld − Einsätze). Kontrollsumme: Summe Endbeträge = Summe Buy-ins.
 - Ausgleich: minimale Überweisungen zwischen Spielern (gilt, wenn Buy-ins nicht bar in eine Kasse bezahlt wurden).
 - All-in hat 4 Ausgänge: Gewonnen – Gegner raus / Gewonnen – Gegner noch Chips / Verloren – raus / Verloren – noch Chips.
 - Knockout: Wer einen Gegner rauswirft, egal wer All-in ging. Nur mit erfasstem Gegner. Alte verlorene All-ins ohne `bust` zählen als Knockout, alte gewonnene ohne `oppBust` nicht.
@@ -66,6 +67,16 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Chips: nur die 5 Farben Blau, Rot, Weiss, Grün, Schwarz (`CHIP_COLORS`), jede höchstens einmal pro Gruppe, nach Wert sortiert. Standard: 0.10/0.20/0.50/1.00/2.00 CHF, 10/10/10/6/3 Stück = CHF 20.00. Ein neuer Abend speichert Blinds und Chips als Kopie.
 - Neuer Abend: Schritt 1 (Start/Datum, Standort optional, Teilnehmer) → «Weiter» → Schritt 2 (Chipaufteilung pro Spieler und gesamt) → «Starten».
 - Backup-Erinnerung erst nach 365 Tagen.
+
+## Turnier (Etappe 1 umgesetzt)
+- Einschalten pro Gruppe unter Einstell. → «Turniermodus». Beim neuen Abend dann Wahl Cash Game / Turnier. Alle Turnier-Einstellungen sind auch im laufenden Turnier änderbar (wirkt nur auf dieses Turnier).
+- Standard: Einsatz CHF 20, Startstack 10'000 Punkte, 12 Levels à 20 min, Big-Blind-Ante ab Level 4, Rebuys bis Ende Level 4 (unbegrenzt), Auszahlung automatisch, Knockouts erfassen.
+- Ante: `bb` = Big-Blind-Ante (BB zahlt für alle, Höhe = BB), `all` = klassisch (jeder, rund 1/8 BB).
+- Auszahlung automatisch: bis 5 Spieler 100 %, 6–8: 65/35, 9–15: 50/30/20, ab 16: 45/27/17/11. Beträge auf ganze Franken, Rest an Platz 1. Preispool = Summe Einsätze inkl. Rebuys.
+- «Raus» setzt `out` und optional, wer rausgeworfen hat (zählt als Knockout). Bleibt 1 Spieler übrig → «Turnier abschliessen»: Plätze nach Ausscheide-Reihenfolge, Endbetrag = Preisgeld.
+- Level manuell mit ‹ ›, jeder Wechsel als `level`-Ereignis. Nach Ende der Rebuy-Phase kein Rebuy mehr.
+- Statistik mit Filter Alle / Cash Game / Turniere, Turniertabelle (Siege, ITM, Bubble, Ø Platz). CHF/h und Zeitwerte ohne Turniere.
+- Geplant: Etappe 2 Blind-Timer, Etappe 3 Add-on (Standard aus), Bounty, Color-up, Turnier-Titel, Etappe 4 mehrere Tische (bis 18 Spieler, 9 pro Tisch, Ausgleichen nur als Vorschlag).
 
 ## Bedienung und iOS-Erkenntnisse
 - Hilfetexte nicht als Fliesstext, sondern als ⓘ-Knopf (`ib('schlüssel')`, Texte im Objekt `HELP`), der eine kurze Infobox ein- und ausblendet.
