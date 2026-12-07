@@ -24,8 +24,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 24 → nächste 25).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v24` → `pokerrunde-v25`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 25 → nächste 26).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v25` → `pokerrunde-v26`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -43,10 +43,10 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Mitglied: `{ id, name, archived? }`
 - Gruppe: `{ id, name, memberIds, buyIn, sb, bb, chips: [{ color, name, hex, value, count }] }`
 - Abend: `{ id, groupId, start, end, status: 'open'|'closed', mode?, noTime?, location?, blinds: { sb, bb }, chips, tour?, players: [{ memberId, end, left?, joined?, chipCount?, out?, place? }], events, pauses: [{ from, to }] }`
-- Turnier: `mode: 'turnier'` (fehlt = Cash Game). Gruppe hat `tour = { on, fee, chips, levels: [{ sb, bb, min }], ante: { on, type: 'bb'|'all', from }, rebuy: { on, until, max }, payout: { mode: 'auto'|'fix', fix: [%] }, ko, breaks: { on, after: [Level], min }, timer: { on, sound, warn, wake } }` (Standardwerte über `tourDefaults`). Abend hat eine Kopie ohne `on`, dazu `level` (Index) und `clock: { t, brk }` (Start des laufenden Abschnitts, `brk` = Pausen-Level). Turnier-Kopien in Abenden werden beim Laden und Import mit `tourNorm`/`normSessions` ergänzt. Turnierchips in Punkten, nicht Rappen. Spieler: `out` = Zeitpunkt Ausscheiden, `place` = Schlussplatz.
+- Turnier: `mode: 'turnier'` (fehlt = Cash Game). Gruppe hat `tour = { on, fee, chips, levels: [{ sb, bb, min }], ante: { on, type: 'bb'|'all', from }, rebuy: { on, until, max }, payout: { mode: 'auto'|'fix', fix: [%] }, ko, breaks: { on, after: [Level], min }, timer: { on, sound, warn, wake }, addon: { on, fee, chips, at }, bounty: { on, amt }, colorUp }` (Standardwerte über `tourDefaults`). Abend hat eine Kopie ohne `on`, dazu `level` (Index) und `clock: { t, brk }` (Start des laufenden Abschnitts, `brk` = Pausen-Level) und `cu: [Farben]` (Color-up erledigt). Turnier-Kopien in Abenden werden beim Laden und Import mit `tourNorm`/`normSessions` ergänzt. Turnierchips in Punkten, nicht Rappen. Spieler: `out` = Zeitpunkt Ausscheiden, `place` = Schlussplatz, `bounty` = gewonnene Bounties in Rappen (in `end` enthalten; Preisgeld = `end − bounty`, in `sessStats` als `prize`).
 - `chipCount`: `{ blau: n, rot: n, … }`, nur gesetzt, wenn der Endbetrag per Chipzählung erfasst wurde (zum Wiederherstellen beim Bearbeiten).
 - `META.endMode`: `'amt'` oder `'chips'`, zuletzt gewählte Erfassungsart für Endbeträge.
-- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` `{ type: 'level', lv }` und `{ type: 'break', lv, min }` (Pause nach Level lv+1)
+- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` `{ type: 'level', lv }` und `{ type: 'break', lv, min }` (Pause nach Level lv+1), `{ type: 'addon', memberId, amount }` (zählt zum Einsatz, nicht als Rebuy)
 - Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden und beim Backup-Import (`groupDefaults`, `normChips`).
 
 ## Fachregeln
@@ -68,7 +68,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Neuer Abend: Schritt 1 (Start/Datum, Standort optional, Teilnehmer) → «Weiter» → Schritt 2 (Chipaufteilung pro Spieler und gesamt) → «Starten».
 - Backup-Erinnerung erst nach 365 Tagen.
 
-## Turnier (Etappen 1 und 2 umgesetzt)
+## Turnier (Etappen 1 bis 3 umgesetzt)
 - Einschalten pro Gruppe unter Einstell. → «Turniermodus». Beim neuen Abend dann Wahl Cash Game / Turnier. Alle Turnier-Einstellungen sind auch im laufenden Turnier änderbar (wirkt nur auf dieses Turnier).
 - Standard: Einsatz CHF 20, Startstack 10'000 Punkte, 12 Levels à 20 min, Big-Blind-Ante ab Level 4, Rebuys bis Ende Level 4 (unbegrenzt), Auszahlung automatisch, Knockouts erfassen.
 - Ante: `bb` = Big-Blind-Ante (BB zahlt für alle, Höhe = BB), `all` = klassisch (jeder, rund 1/8 BB).
@@ -79,8 +79,12 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Pausen-Levels: Standard nach Level 4 und 8, je 10 min. ‹ in der Pause startet das Level davor neu, › beginnt das nächste Level.
 - Ton per Web Audio (Freigabe bei jeder Berührung, `audioUnlock`), Warnung 1 min vor Levelende, Bildschirm wach per Screen Wake Lock. Beides nur, solange die App im Vordergrund ist; auf dem iPhone ungeprüft.
 - Nachgetragene Turniere (`noTime`) und Timer aus: kein Timer, Level nur manuell.
+- Add-on (Standard aus): Preis CHF 20, 10'000 Punkte, während Level 4 und der Pause danach; einmal pro Spieler, nur wer noch drin ist. Fliesst in den Preispool.
+- Bounty (Standard aus): Teil jedes Einsatzes/Rebuys (Standard CHF 5, muss kleiner als der Einsatz sein). Jeder Knockout bringt einen Bounty, der Sieger erhält seinen eigenen zurück. Bounties ohne erfassten Rauswerfer gehen in den Preispool. Preispool für Plätze = Summe Einsätze − ausbezahlte Bounties.
+- Color-up-Hinweis (Standard ein): kleinste Chips, wenn ab dem aktuellen Level (in der Pause: ab dem nächsten) alle Blinds und Antes ein Vielfaches des nächstgrösseren Chips sind. «Erledigt» blendet ihn aus.
+- Titel des Turniers zusätzlich: Knockout-König, Bubble. Gruppentitel: Turnier-König (meiste Siege), Geldmaschine (beste ITM-Quote ab 3 Turnieren), Bubble-König. Rekord: Höchste Auszahlung in einem Turnier. ITM und Bubble zählen nach Preisgeld ohne Bounty.
 - Statistik mit Filter Alle / Cash Game / Turniere, Turniertabelle (Siege, ITM, Bubble, Ø Platz). CHF/h und Zeitwerte ohne Turniere.
-- Geplant: Etappe 3 Add-on (Standard aus), Bounty, Color-up, Turnier-Titel, Etappe 4 mehrere Tische (bis 18 Spieler, 9 pro Tisch, Ausgleichen nur als Vorschlag).
+- Geplant: Etappe 4 mehrere Tische (bis 18 Spieler, 9 pro Tisch, Ausgleichen nur als Vorschlag).
 
 ## Bedienung und iOS-Erkenntnisse
 - Hilfetexte nicht als Fliesstext, sondern als ⓘ-Knopf (`ib('schlüssel')`, Texte im Objekt `HELP`), der eine kurze Infobox ein- und ausblendet.
