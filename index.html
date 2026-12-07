@@ -173,7 +173,7 @@ td.pl{color:var(--pri);font-weight:600}
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '28';
+const APP_VERSION = '29';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -555,14 +555,26 @@ function planSeat(s, occ, not) {
   const min = Math.min(...cand.map(t => occ[t].length)), t = shuffle(cand.filter(x => occ[x].length === min))[0];
   return { t, seat: shuffle(freeSeats(s, occ, t))[0] };
 }
-// alle aktiven Spieler neu auf möglichst wenige, gleich grosse Tische verteilen
-function drawSeats(s) {
-  const act = shuffle(s.players.filter(p => !p.out)), k = Math.max(1, Math.ceil(act.length / seatsN(s)));
-  s.tour.tbls = Array.from({ length: k }, (_, i) => i + 1);
-  const per = s.tour.tbls.map(() => []);
-  act.forEach((p, i) => per[i % k].push(p));
-  per.forEach((arr, j) => { const seats = shuffle(seatRange(s)); arr.forEach((p, x) => { p.tbl = j + 1; p.seat = seats[x]; }); });
+// Spieler auf möglichst wenige, gleich grosse Tische verteilen: { tbls, map: { id: { tbl, seat } } }
+function seatDraw(ids, seatsPer) {
+  const a = shuffle(ids), k = Math.max(1, Math.ceil(a.length / seatsPer)), map = {};
+  const per = Array.from({ length: k }, () => []);
+  a.forEach((id, i) => per[i % k].push(id));
+  per.forEach((arr, j) => { const seats = shuffle(Array.from({ length: seatsPer }, (_, i) => i + 1)); arr.forEach((id, x) => { map[id] = { tbl: j + 1, seat: seats[x] }; }); });
+  return { tbls: per.map((_, j) => j + 1), map };
+}
+function applyDraw(s, dr) {
+  s.tour.tbls = dr.tbls.slice();
+  s.players.forEach(p => { const x = dr.map[p.memberId]; if (x) { p.tbl = x.tbl; p.seat = x.seat; } });
   delete s.tour.final;
+}
+// alle aktiven Spieler neu auf möglichst wenige, gleich grosse Tische verteilen
+function drawSeats(s) { applyDraw(s, seatDraw(s.players.filter(p => !p.out).map(p => p.memberId), seatsN(s))); }
+function seatDrawHtml(dr) {
+  return dr.tbls.map(t => {
+    const ids = Object.keys(dr.map).filter(id => dr.map[id].tbl === t).sort((a, b) => dr.map[a].seat - dr.map[b].seat);
+    return `<div class="lbl">${dr.tbls.length > 1 ? `Tisch ${t} · ` : ''}${ids.length} Spieler</div><div class="card list">` + ids.map(id => `<div class="li"><span class="mu num" style="min-width:52px">Sitz ${dr.map[id].seat}</span><span class="grow"><b>${esc(mName(id))}</b></span></div>`).join('') + `</div>`;
+  }).join('');
 }
 // fehlende oder doppelte Plätze (Dazustossen, Rebuy, alte Daten) automatisch vergeben
 function fixSeats(s) {
@@ -1666,7 +1678,146 @@ function playerHtml(c) {
   h += `<h3>Abende</h3><div class="card list">` + nights.slice().reverse().slice(0, 15).map(({ s, p }) =>
     `<div class="li tap" data-a="openSession" data-id="${s.id}"><span class="grow">${isTour(s) ? '🏆 ' : ''}${fDate(s.start)}<div class="mu">${esc((G(s.groupId) || {}).name || '')}${s.location ? ' · ' + esc(s.location) : ''}</div></span><b class="num ${cls(p.net)}">${p.net == null ? '–' : sgn(p.net)}</b><span class="chev">›</span></div>`).join('') + `</div>`;
   if (nights.length > 15) h += `<div class="note">Die letzten 15 von ${nights.length} Abenden.</div>`;
+  h += `<button class="btn pri block big" data-a="pShareImg">🖼️ Statistik als Bild teilen</button><button class="btn block" data-a="pExportPdf">📄 Statistik als PDF exportieren</button>`;
   return h;
+}
+
+/* ---------- Mitgliederstatistik als Daten (für Bild und PDF) ---------- */
+function playerReport(id, gid) {
+  const mine = D.sessions.filter(s => s.status === 'closed' && s.players.some(p => p.memberId === id));
+  const gids = [...new Set(mine.map(s => s.groupId))].filter(G);
+  if (gid && !gids.includes(gid)) gid = null;
+  const X = statsOf(gid ? D.sessions.filter(s => s.groupId === gid && s.status === 'closed') : D.sessions.filter(s => s.status === 'closed' && gids.includes(s.groupId)));
+  const q = X.arr.find(x => x.id === id);
+  if (!q) return null;
+  const r1 = v => (Math.round(v * 10) / 10).toLocaleString('de-CH'), dS = t => new Date(t).toLocaleDateString('de-CH');
+  const nights = X.ss.filter(s => s.players.some(p => p.memberId === id)).map(s => ({ s, p: sessStats(s).map[id] }));
+  const tiles = [['Abende', String(q.nights)], ['Bilanz', sgn(q.total), q.total], ['Ø pro Abend', sgn(Math.round(q.avg)), q.avg], ['Abende im Plus', `${q.wins} (${pct(q.wins, q.nights)})`],
+    ['ROI', q.roi == null ? '–' : pctS(q.roi), q.roi], ['CHF/h', q.perH == null ? '–' : sgn(Math.round(q.perH)), q.perH],
+    ['All-ins gewonnen', q.allins ? `${q.allinWins}/${q.allins} (${pct(q.allinWins, q.allins)})` : '–'], ['Knockouts', String(q.ko)]];
+  if (q.tours) tiles.push(['Turniere · Siege', `${q.tours} · ${q.tWins}`], ['Im Geld (ITM)', `${q.itm} (${pct(q.itm, q.tours)})`]);
+  const sk = streaks(X.ss)[id] || {}, hl = [];
+  const bestN = nights.reduce((a, x) => !a || (x.p.net ?? 0) > (a.p.net ?? 0) ? x : a, null);
+  const worstN = nights.reduce((a, x) => !a || (x.p.net ?? 0) < (a.p.net ?? 0) ? x : a, null);
+  const span = r => r.from === r.to ? dS(r.from) : `${dS(r.from)} – ${dS(r.to)}`;
+  if (bestN && bestN.p.net > 0) hl.push(['💰', 'Bester Abend', sgn(bestN.p.net), dS(bestN.s.start), 1]);
+  if (worstN && worstN.p.net < 0) hl.push(['🕳️', 'Schlechtester Abend', sgn(worstN.p.net), dS(worstN.s.start), -1]);
+  if (q.streak) hl.push([q.streak.sg > 0 ? '📈' : '📉', 'Aktuelle Serie', `${q.streak.n}× ${q.streak.sg > 0 ? 'Plus' : 'Minus'}`, '']);
+  if (sk.plus) hl.push(['🔥', 'Längste Plus-Serie', `${sk.plus.n} Abende`, span(sk.plus)]);
+  if (sk.minus) hl.push(['🥶', 'Längste Minus-Serie', `${sk.minus.n} Abende`, span(sk.minus)]);
+  hl.push(['🏧', 'Rebuys pro Abend', r1(q.rebuys / q.nights), '']);
+  if (q.sd != null) hl.push(['🧊', 'Streuung', '± ' + NF.format(q.sd / 100), '']);
+  const cnt = {};
+  nights.forEach(({ s }) => nightTitlesData(sessStats(s)).forEach(t => { if (t.ids.includes(id)) { const k = t.icon + '|' + t.name; cnt[k] = (cnt[k] || 0) + 1; } }));
+  const titles = Object.entries(cnt).sort((a, b) => b[1] - a[1]).map(([k, n]) => { const [icon, name] = k.split('|'); return [icon, name, n + '×']; });
+  const now = groupTitlesData(X).filter(t => t.ids.includes(id)).map(t => [t.icon, t.name, t.val]);
+  const recs = groupRecords(X).filter(r => r.ids.includes(id)).map(r => [r.icon, r.name, r.val]);
+  const opp = X.arr.filter(o => o.id !== id).map(o => ({ id: o.id, w: (X.beats[id] || {})[o.id] || 0, l: (X.beats[o.id] || {})[id] || 0 })).filter(o => o.w || o.l).sort((a, b) => (b.w + b.l) - (a.w + a.l));
+  const series = [];
+  let cum = 0;
+  nights.forEach(({ s, p }) => { cum += p.net ?? 0; series.push({ t: s.start, v: cum }); });
+  return { id, name: mName(id), scope: gid ? G(gid).name : gids.length > 1 ? 'Alle Gruppen' : (G(gids[0]) || {}).name || '', tiles, hl, titles, now, recs,
+    duel: opp.length ? duelData(X, q) : null, opp, series,
+    nights: nights.slice().reverse().map(({ s, p }) => ({ t: s.start, tour: isTour(s), grp: (G(s.groupId) || {}).name || '', loc: s.location || '', net: p.net })) };
+}
+const reportName = (r, ext) => `Statistik_${(r.name + (r.scope ? '_' + r.scope : '')).trim().replace(/[^\wäöüÄÖÜéèàç-]+/g, '_')}_${today().replace(/-/g, '')}.${ext}`;
+
+function playerImage(r) {
+  const W = 1080, PAD = 60, RH = 66, FONT = `system-ui,-apple-system,'Segoe UI',Roboto,sans-serif`;
+  const opp = r.opp.slice(0, 8), nts = r.nights.slice(0, 10), tileRows = Math.ceil(r.tiles.length / 2);
+  const sec = n => n ? 90 + n * RH : 0;
+  const H = 250 + tileRows * 140 + 20 + (r.series.length >= 2 ? 420 : 0) + sec(r.hl.length) + sec(r.titles.length) + sec(r.now.length) + sec(r.recs.length) + (r.duel ? sec(2) : 0) + sec(opp.length) + sec(nts.length) + 100;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const c = cv.getContext('2d');
+  const C = { bg: '#f2f5f3', card: '#ffffff', tx: '#15221b', mu: '#5d6b63', bd: '#dde4df', hdr: '#14532d', pos: '#15803d', neg: '#b91c1c' };
+  const font = (sz, w) => { c.font = `${w || 400} ${sz}px ${FONT}`; };
+  const fit = (t, max) => { t = String(t); if (c.measureText(t).width <= max) return t; while (t.length > 1 && c.measureText(t + '…').width > max) t = t.slice(0, -1); return t + '…'; };
+  const txt = (t, x, y, o = {}) => { font(o.size || 30, o.w); c.fillStyle = o.color || C.tx; c.textAlign = o.align || 'left'; c.textBaseline = 'middle'; c.fillText(o.max ? fit(t, o.max) : t, x, y); };
+  const rr = (x, y, w, h, rad, fill) => { c.beginPath(); c.moveTo(x + rad, y); c.arcTo(x + w, y, x + w, y + h, rad); c.arcTo(x + w, y + h, x, y + h, rad); c.arcTo(x, y + h, x, y, rad); c.arcTo(x, y, x + w, y, rad); c.closePath(); c.fillStyle = fill; c.fill(); };
+  const nc = v => v > 0 ? C.pos : v < 0 ? C.neg : C.tx;
+  c.fillStyle = C.bg; c.fillRect(0, 0, W, H);
+  c.fillStyle = C.hdr; c.fillRect(0, 0, W, 220);
+  txt('📊  MITGLIEDERSTATISTIK', PAD, 58, { size: 26, w: 700, color: '#bbf7d0' });
+  txt(r.name, PAD, 112, { size: 52, w: 700, color: '#fff', max: W - 2 * PAD });
+  txt(r.scope, PAD, 170, { size: 30, color: '#dcfce7', max: W - 2 * PAD });
+  let y = 250;
+  const bw = (W - 2 * PAD - 20) / 2;
+  r.tiles.forEach(([k, v, n], i) => {
+    const x = PAD + (i % 2) * (bw + 20), ty = y + Math.floor(i / 2) * 140;
+    rr(x, ty, bw, 120, 20, C.card);
+    txt(k, x + 26, ty + 38, { size: 24, color: C.mu, max: bw - 40 });
+    txt(v, x + 26, ty + 82, { size: 36, w: 700, color: n == null ? C.tx : nc(n), max: bw - 40 });
+  });
+  y += tileRows * 140 + 20;
+  if (r.series.length >= 2) {
+    txt('VERLAUF KUMULIERT (CHF)', PAD + 4, y + 30, { size: 24, w: 700, color: C.mu }); y += 60;
+    rr(PAD, y, W - 2 * PAD, 330, 20, C.card);
+    const L = PAD + 90, Rr = W - PAD - 30, T = y + 30, B = y + 300, vals = [0].concat(r.series.map(x => x.v));
+    let lo = Math.min(...vals), hi = Math.max(...vals); if (hi === lo) hi = lo + 100;
+    const xp = i => L + i / (vals.length - 1) * (Rr - L), yp = v => T + (hi - v) / (hi - lo) * (B - T);
+    c.strokeStyle = C.bd; c.lineWidth = 2; c.beginPath(); c.moveTo(L, yp(0)); c.lineTo(Rr, yp(0)); c.stroke();
+    [hi, 0, lo].filter((v, i, a) => a.indexOf(v) === i).forEach(v => txt(Math.round(v / 100).toLocaleString('de-CH'), L - 12, yp(v), { size: 22, color: C.mu, align: 'right' }));
+    c.strokeStyle = nc(vals[vals.length - 1]) === C.tx ? C.hdr : nc(vals[vals.length - 1]); c.lineWidth = 5; c.lineJoin = 'round'; c.beginPath();
+    vals.forEach((v, i) => i ? c.lineTo(xp(i), yp(v)) : c.moveTo(xp(i), yp(v))); c.stroke();
+    y += 360;
+  }
+  const section = (title, rows, draw) => {
+    if (!rows.length) return;
+    txt(title.toUpperCase(), PAD + 4, y + 30, { size: 24, w: 700, color: C.mu });
+    y += 60;
+    rr(PAD, y, W - 2 * PAD, rows.length * RH + 10, 20, C.card);
+    rows.forEach((row, i) => {
+      const cy = y + 5 + i * RH + RH / 2;
+      if (i) { c.fillStyle = C.bd; c.fillRect(PAD + 24, y + 5 + i * RH, W - 2 * PAD - 48, 2); }
+      draw(row, cy, i);
+    });
+    y += rows.length * RH + 30;
+  };
+  const iconRow = ([icon, name, val, sub, sg], cy) => {
+    txt(icon, PAD + 30, cy, { size: 32 });
+    txt(name, PAD + 100, sub ? cy - 12 : cy, { size: 29, w: 600, max: 560 });
+    if (sub) txt(sub, PAD + 100, cy + 18, { size: 22, color: C.mu, max: 560 });
+    txt(val, W - PAD - 28, cy, { size: 29, w: 700, color: sg ? nc(sg) : C.tx, align: 'right', max: 300 });
+  };
+  section('Höhen und Tiefen', r.hl, iconRow);
+  section('Titelsammlung', r.titles, iconRow);
+  section('Aktuelle Titel', r.now, iconRow);
+  section('Rekorde', r.recs, iconRow);
+  if (r.duel) section('Duelle', [['😈', 'Nemesis', r.duel.nem], ['🎯', 'Lieblingsopfer', r.duel.vic]], ([icon, name, val], cy) => {
+    txt(icon, PAD + 30, cy, { size: 32 }); txt(name, PAD + 100, cy, { size: 29, w: 600 }); txt(val, W - PAD - 28, cy, { size: 28, align: 'right', max: 520 });
+  });
+  section('Direktduelle (gewonnen : verloren)', opp, (o, cy) => {
+    txt(mName(o.id), PAD + 30, cy, { size: 29, max: 560 });
+    txt(`${o.w} : ${o.l}`, W - PAD - 200, cy, { size: 28, color: C.mu, align: 'right' });
+    txt((o.w - o.l > 0 ? '+' : '') + (o.w - o.l), W - PAD - 28, cy, { size: 29, w: 700, color: nc(o.w - o.l), align: 'right' });
+  });
+  section(r.nights.length > nts.length ? `Letzte ${nts.length} von ${r.nights.length} Abenden` : 'Abende', nts, (x, cy) => {
+    txt((x.tour ? '🏆 ' : '') + new Date(x.t).toLocaleDateString('de-CH'), PAD + 30, cy - 12, { size: 28, w: 600 });
+    txt([x.grp, x.loc].filter(Boolean).join(' · '), PAD + 30, cy + 18, { size: 22, color: C.mu, max: 640 });
+    txt(x.net == null ? '–' : sgn(x.net), W - PAD - 28, cy, { size: 30, w: 700, color: nc(x.net), align: 'right' });
+  });
+  txt(`Pokerrunde · ${new Date().toLocaleDateString('de-CH')}`, W / 2, H - 50, { size: 22, color: C.mu, align: 'center' });
+  return cv;
+}
+
+function playerPdf(r) {
+  const d = new PdfDoc(), nc = v => v > 0 ? C_POS : v < 0 ? C_NEG : C_TX;
+  d.cur.push('0.078 0.325 0.176 rg 0 771.89 595.28 70 re f');
+  d.text(50, 810, 'Mitgliederstatistik ' + r.name, { size: 18, bold: true, color: [1, 1, 1] });
+  d.text(50, 790, r.scope + ' · Stand ' + new Date().toLocaleDateString('de-CH'), { size: 11, color: [0.85, 0.93, 0.88] });
+  d.y = 745;
+  r.tiles.forEach(([k, v, n]) => { d.text(50, d.y, k, { size: 10, color: C_MU }); d.text(170, d.y, v, { size: 10, bold: true, color: n == null ? C_TX : nc(n) }); d.y -= 15; });
+  const list = (title, rows, cols) => { if (!rows.length) return; d.heading(title); d.table(cols, rows); };
+  list('Höhen und Tiefen', r.hl.map(([i, n, v, sub, sg]) => [n, sub || '', { t: v, bold: true, color: sg ? nc(sg) : C_TX }]), [{ h: 'Kennzahl', w: 190 }, { h: 'Wann', w: 170, left: true }, { h: 'Wert', w: 135 }]);
+  list('Titelsammlung', r.titles.map(([i, n, v]) => [n, v]), [{ h: 'Titel des Abends', w: 360 }, { h: 'Anzahl', w: 135 }]);
+  list('Aktuelle Titel', r.now.map(([i, n, v]) => [n, v]), [{ h: 'Titel', w: 360 }, { h: 'Wert', w: 135 }]);
+  list('Rekorde', r.recs.map(([i, n, v]) => [n, v]), [{ h: 'Rekord', w: 360 }, { h: 'Wert', w: 135 }]);
+  if (r.duel) list('Duelle', [['Nemesis', r.duel.nem], ['Lieblingsopfer', r.duel.vic]], [{ h: '', w: 150 }, { h: '', w: 345, left: true }]);
+  list('Direktduelle', r.opp.map(o => [mName(o.id), String(o.w), String(o.l), { t: (o.w - o.l > 0 ? '+' : '') + (o.w - o.l), bold: true, color: nc(o.w - o.l) }]), [{ h: 'Gegner', w: 200 }, { h: 'gewonnen', w: 100 }, { h: 'verloren', w: 100 }, { h: 'Bilanz', w: 95 }]);
+  list('Abende', r.nights.map(x => [new Date(x.t).toLocaleDateString('de-CH') + (x.tour ? ' (T)' : ''), [x.grp, x.loc].filter(Boolean).join(' · '), { t: x.net == null ? '-' : sgn(x.net), bold: true, color: nc(x.net) }]), [{ h: 'Datum', w: 110 }, { h: 'Gruppe · Standort', w: 270, left: true }, { h: 'Netto CHF', w: 115 }]);
+  if (r.nights.some(x => x.tour)) { d.text(50, d.y, 'T = Turnier.', { size: 8, color: C_MU }); d.y -= 6; }
+  return d.build(`Pokerrunde · erstellt ${new Date().toLocaleDateString('de-CH')} ${fTime(Date.now())}`);
 }
 
 function lineChart(X, noLegend) {
@@ -2138,8 +2289,12 @@ const A = {
     if (M.sel.size < 2) return toast('Mindestens 2 Teilnehmer wählen.');
     const ns = readNs();
     if (ns.past ? !ns.date || isNaN(new Date(ns.date + 'T20:00').getTime()) : (ns.start && isNaN(new Date(ns.start).getTime()))) return toast(ns.past ? 'Bitte Datum wählen.' : 'Ungültige Startzeit.');
-    M.ns = ns;
-    const g = G(M.gid);
+    M.ns = ns; M.draw = null;
+    A.nsStep2();
+  },
+  nsRedraw() { M.draw = null; A.nsStep2(); window.requestAnimationFrame(() => { const el = $('sheet').querySelector('[data-seats]'); if (el) el.scrollIntoView({ block: 'start' }); }); },
+  nsStep2() {
+    const ns = M.ns, g = G(M.gid);
     if (ns.mode === 'tour') {
       const t = g.tour, n = M.sel.size, pool = t.fee * n, pz = prizes(pool, payoutPct(t, n));
       return modal(`<h2>Turnier</h2><div class="sub">${n} Spieler · Einsatz ${chf(t.fee)}${ns.loc ? ' · ' + esc(ns.loc) : ''}</div>
@@ -2149,6 +2304,7 @@ const A = {
         <div class="li"><span class="grow">Ante</span><span class="num">${t.ante.on ? `${t.ante.type === 'all' ? 'klassisch' : 'Big-Blind-Ante'} ab Level ${t.ante.from}` : 'keine'}</span></div>
         <div class="li"><span class="grow">Rebuys</span><span class="num">${t.rebuy.on ? `bis Ende Level ${t.rebuy.until}${t.rebuy.max ? `, max. ${t.rebuy.max}` : ''}` : 'keine'}</span></div>
         ${t.tables.on && !ns.past ? (() => { const k = Math.ceil(n / t.tables.seats), a = Math.ceil(n / k), b = Math.floor(n / k); return `<div class="li"><span class="grow">Tische</span><span class="num">${k === 1 ? `1 Tisch, Plätze werden ausgelost` : `${k} Tische à ${a === b ? a : `${a} / ${b}`} Spieler`}</span></div>`; })() : ''}</div>
+        ${t.tables.on && !ns.past ? (() => { M.draw = M.draw || seatDraw([...M.sel], t.tables.seats); return `<h3 data-seats>Sitzplan${ib('tables')}</h3>${seatDrawHtml(M.draw)}<button class="btn block" data-a="nsRedraw">Plätze neu auslosen</button><h3>Chipaufteilung</h3>`; })() : ''}
         ${t.chips.length ? tourChipTable(t, n) : '<div class="mu">Keine Turnierchips definiert (Gruppe → Einstell.).</div>'}
         <div class="note">Anpassen für dieses Turnier: nach dem Start über ⋯ → Turniereinstellungen.</div>
         <div class="mbtns"><button class="btn" data-a="nsBack">Zurück</button><button class="btn pri" data-a="createSession">Starten</button></div>`);
@@ -2181,10 +2337,10 @@ const A = {
     if (ns.loc) s.location = ns.loc;
     if (past) s.noTime = true;
     if (ns.buy) s.players.forEach(p => addBuy(s, p.memberId, buyAmt(s), s.start));
-    if (tablesOn(s)) drawSeats(s);
+    if (tablesOn(s)) { if (M.draw && Object.keys(M.draw.map).length === s.players.length && s.players.every(p => M.draw.map[p.memberId])) applyDraw(s, M.draw); else drawSeats(s); }
     D.sessions.push(s); save(); closeModal();
     go({ v: 'session', id: s.id });
-    if (tablesOn(s)) toast(s.tour.tbls.length > 1 ? `${s.tour.tbls.length} Tische, Plätze ausgelost` : 'Plätze ausgelost', 'Sitzplan', () => A.seatPlan());
+    if (tablesOn(s)) toast(s.tour.tbls.length > 1 ? `${s.tour.tbls.length} Tische, Turnier gestartet` : 'Turnier gestartet', 'Sitzplan', () => A.seatPlan());
   },
   openSession: el => go({ v: 'session', id: el.dataset.id }),
   openPlayer: el => go({ v: 'player', id: el.dataset.id, gid: el.dataset.g || null }),
@@ -2659,6 +2815,20 @@ const A = {
     const d = new Date(s.start);
     const name = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${(g ? g.name : 'Pokerabend').trim().replace(/[^\wäöüÄÖÜéèàç-]+/g, '_')}.pdf`;
     try { shareOrDownload(sessionPdf(s), name, 'application/pdf'); }
+    catch (e) { console.error(e); alert('PDF-Export fehlgeschlagen: ' + e.message); }
+  },
+  pShareImg() {
+    const c = cur(), r = playerReport(c.id, c.gid); if (!r) return;
+    try {
+      const url = playerImage(r).toDataURL('image/png');
+      const bin = atob(url.split(',')[1]), arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      shareOrDownload(new Blob([arr], { type: 'image/png' }), reportName(r, 'png'), 'image/png');
+    } catch (e) { console.error(e); alert('Bild-Export fehlgeschlagen: ' + e.message); }
+  },
+  pExportPdf() {
+    const c = cur(), r = playerReport(c.id, c.gid); if (!r) return;
+    try { shareOrDownload(playerPdf(r), reportName(r, 'pdf'), 'application/pdf'); }
     catch (e) { console.error(e); alert('PDF-Export fehlgeschlagen: ' + e.message); }
   },
   shareImg() {
