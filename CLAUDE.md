@@ -22,12 +22,16 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `manifest.json` | PWA-Manifest |
 | `icon-192.png`, `icon-512.png` | App-Icons |
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
+| `tests/` | Browser-Tests (Playwright) und `run.sh`, werden von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
 1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 31 → nächste 32).
 2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v31` → `pokerrunde-v32`).
-3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
-4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
+3. `bash tests/run.sh` ausführen: prüft die Syntax des Inline-JavaScripts (`node --check`) und lässt alle Browser-Tests laufen. Alle müssen «ok» sein.
+4. Neue oder geänderte Abläufe im Browser durchspielen und dafür einen Test in `tests/` ergänzen oder anpassen. Was nicht getestet werden konnte, offen sagen.
+   - Ein Test ist eine Datei `tests/NN_name.js` (Playwright, iPhone 13, lädt `index.html` per `file://`), erste Zeile `// Test: …`, und gibt am Ende `Fehler: []` aus (Seitenfehler und eigene Prüfungen). Ausgabeordner (Screenshots, PDFs) als 1. Argument.
+   - Playwright und Chromium sind in der Cloud-Umgebung vorinstalliert; nicht neu installieren.
+   - Nur Änderungen an `tests/` oder `CLAUDE.md`: Version und Cache-Name bleiben, weil die App sich nicht ändert.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
 
 ## Technische Grundregeln
