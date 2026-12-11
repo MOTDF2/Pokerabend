@@ -185,7 +185,7 @@ table.wt td{white-space:normal}.wk .li:not(:has(.wnr)){display:block}table.wt td
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '30';
+const APP_VERSION = '31';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -1162,10 +1162,16 @@ function nightsHtml(g) {
 }
 
 function groupMembersHtml(g) {
-  let h = `<h3>Mitglieder der Gruppe${ib('gmembers')}</h3><div class="card list">`;
+  const closed = D.sessions.filter(s => s.groupId === g.id && s.status === 'closed');
+  const X = closed.length ? statsOf(closed) : { arr: [] };
+  let h = `<h3>Mitglieder der Gruppe${ib('gmembers')}</h3>`;
+  if (g.memberIds.length) h += `<div class="note">Name antippen für die Statistik in dieser Gruppe.</div>`;
+  h += `<div class="card list">`;
   if (!g.memberIds.length) h += `<div class="li mu">Noch keine Mitglieder in dieser Gruppe.</div>`;
   sortIds(g.memberIds).forEach(id => {
-    h += `<div class="li"><span class="grow"><b>${esc(mName(id))}</b>${isArch(id) ? ' <span class="badge">archiviert</span>' : ''}</span><button class="btn danger" data-a="gRemoveMember" data-m="${id}">Entfernen</button></div>`;
+    const q = X.arr.find(x => x.id === id);
+    const info = q ? `${q.nights} Abend${q.nights === 1 ? '' : 'e'} · <span class="${cls(q.total)}">${sgn(q.total)}</span>` : 'noch keine Abende';
+    h += `<div class="li"><span class="grow tap" data-a="openPlayer" data-id="${id}" data-g="${g.id}"><b>${esc(mName(id))}</b>${isArch(id) ? ' <span class="badge">archiviert</span>' : ''} <span class="chev" style="font-size:18px">›</span><div class="mu">${info}</div></span><button class="btn danger" data-a="gRemoveMember" data-m="${id}">Entfernen</button></div>`;
   });
   h += `</div>`;
   const others = D.members.filter(m => !m.archived && !g.memberIds.includes(m.id)).map(m => m.id);
@@ -1382,6 +1388,7 @@ function statsHtml(g, c) {
   } else {
     h += `<h3>Duelle${ib('duels')}</h3><div class="card mu">Noch keine Daten: bei All-ins den Gegner erfassen.</div>`;
   }
+  h += `<button class="btn pri block big" data-a="gExportPdf">📄 Statistik als PDF exportieren</button>`;
   return h;
 }
 
@@ -1634,9 +1641,10 @@ function playerHtml(c) {
   const id = c.id;
   const mine = D.sessions.filter(s => s.status === 'closed' && s.players.some(p => p.memberId === id));
   const gids = [...new Set(mine.map(s => s.groupId))].filter(G);
-  if (c.gid && !gids.includes(c.gid)) c.gid = null;
+  if (c.gid && !gids.includes(c.gid) && !c.lock) c.gid = null;
   let h = '';
-  if (gids.length > 1) h += `<div class="chips">${[['', 'Alle Gruppen']].concat(gids.map(g => [g, G(g).name])).map(([g, n]) => `<button class="chip ${(c.gid || '') === g ? 'on' : ''}" data-a="pGroup" data-id="${g}">${esc(n)}</button>`).join('')}</div>`;
+  if (c.lock && G(c.gid)) h += `<div class="sub">Statistik nur mit den Abenden der Gruppe <b>${esc(G(c.gid).name)}</b>.</div>`;
+  else if (gids.length > 1) h += `<div class="chips">${[['', 'Alle Gruppen']].concat(gids.map(g => [g, G(g).name])).map(([g, n]) => `<button class="chip ${(c.gid || '') === g ? 'on' : ''}" data-a="pGroup" data-id="${g}">${esc(n)}</button>`).join('')}</div>`;
   const scope = mine.filter(s => !c.gid || s.groupId === c.gid);
   if (!scope.length) return h + `<div class="empty">Noch keine abgeschlossenen Abende.</div><button class="btn block" data-a="hmenu">Mitglied bearbeiten</button>`;
   // Statistik über alle Abende im Bereich (auch fremde Spieler, wegen Duellen)
@@ -2006,14 +2014,16 @@ class PdfDoc {
     return b;
   }
 }
-function groupPdfSection(d, g, until) {
-  const X = groupStats(g, until);
+function groupPdfSection(d, g, until, kind, own) {
+  const X = groupStats(g, until, kind);
   if (!X.ss.length) return;
+  const bis = until == null ? 'alle Abende' : 'Abende bis ' + new Date(until).toLocaleDateString('de-CH');
+  const kl = kind === 'cash' ? ' (Cash Game)' : kind === 'tour' ? ' (Turniere)' : '';
   const nc = v => v > 0 ? C_POS : v < 0 ? C_NEG : C_TX;
   const r1 = v => (Math.round(v * 10) / 10).toLocaleString('de-CH');
-  d.newPage();
+  if (!own) d.newPage();
   d.rect(0, 801.89, 595.28, 40, [0.078, 0.325, 0.176]);
-  d.text(50, 816, `Gruppenstatistik ${g.name}: Abende bis ${new Date(until).toLocaleDateString('de-CH')}`, { size: 15, bold: true, color: [1, 1, 1] });
+  d.text(50, 816, `Gruppenstatistik ${g.name}${kl}: ${bis}`, { size: 15, bold: true, color: [1, 1, 1] });
   d.y = 775;
   const first = X.ss[0].start, last = X.ss[X.ss.length - 1].start;
   [['Abende', `${X.ss.length} (${new Date(first).toLocaleDateString('de-CH')} – ${new Date(last).toLocaleDateString('de-CH')})`],
@@ -2054,18 +2064,18 @@ function groupPdfSection(d, g, until) {
     d.heading('Turniere');
     d.table([{ h: 'Spieler', w: 125 }, { h: 'Turniere', w: 55 }, { h: 'Siege', w: 45 }, { h: 'ITM', w: 50 }, { h: 'Ø Platz', w: 55 }, { h: 'Bester', w: 50 }, { h: 'Bubbles', w: 55 }],
       X.arr.filter(q => q.tours).map(q => [mName(q.id), String(q.tours), String(q.tWins), pct(q.itm, q.tours), q.avgPlace == null ? '-' : r1(q.avgPlace), q.bestPlace ? q.bestPlace + '.' : '-', String(q.bubble)]));
-    d.need(14); d.text(50, d.y, 'ITM = Anteil Turniere mit Preisgeld. Bubble = Platz direkt hinter den bezahlten Plätzen.', { size: 7.5, color: C_MU }); d.y -= 6;
+    d.need(14); d.text(50, d.y, 'ITM = Anteil Turniere mit Preisgeld. Bubble = Platz direkt hinter den bezahlten Plätzen.', { size: 7.5, color: C_MU }); d.y -= 11;
   }
   d.need(14); d.text(50, d.y, 'Siegquote = Anteil Abende im Plus. Streuung = Standardabweichung des Nettos pro Abend (CHF). Serie = aktuelle Plus- bzw. Minusserie.', { size: 7.5, color: C_MU }); d.y -= 6;
 
   const tt = groupTitlesData(X);
   if (tt.length) {
-    d.heading(`Titel (Abende bis ${new Date(until).toLocaleDateString('de-CH')})`);
+    d.heading(`Titel (${bis})`);
     tt.forEach(x => { d.need(16); d.text(54, d.y, x.name, { size: 10, bold: true }); d.text(250, d.y, x.who, { size: 10 }); d.text(545, d.y, x.val, { size: 10, align: 'right' }); d.y -= 16; });
   }
   const rr = groupRecords(X);
   if (rr.length) {
-    d.heading(`Rekorde (Abende bis ${new Date(until).toLocaleDateString('de-CH')})`);
+    d.heading(`Rekorde (${bis})`);
     rr.forEach(x => { d.need(16); d.text(54, d.y, x.name, { size: 10, bold: true }); d.text(250, d.y, x.who.length > 48 ? x.who.slice(0, 47) + '...' : x.who, { size: 9.5 }); d.text(545, d.y, x.val, { size: 10, align: 'right' }); d.y -= 16; });
   }
   if (Object.keys(X.beats).length) {
@@ -2079,6 +2089,12 @@ function groupPdfSection(d, g, until) {
         X.arr.map(r => [mName(r.id)].concat(X.arr.map(c => r.id === c.id ? '-' : String((X.beats[r.id] || {})[c.id] || '·')))));
     }
   }
+}
+
+function groupPdf(g, until, kind) {
+  const d = new PdfDoc();
+  groupPdfSection(d, g, until, kind, true);
+  return d.build(`Pokerrunde · erstellt ${new Date().toLocaleDateString('de-CH')} ${fTime(Date.now())}`);
 }
 
 function sessionPdf(s) {
@@ -2355,7 +2371,7 @@ const A = {
     if (tablesOn(s)) toast(s.tour.tbls.length > 1 ? `${s.tour.tbls.length} Tische, Turnier gestartet` : 'Turnier gestartet', 'Sitzplan', () => A.seatPlan());
   },
   openSession: el => go({ v: 'session', id: el.dataset.id }),
-  openPlayer: el => go({ v: 'player', id: el.dataset.id, gid: el.dataset.g || null }),
+  openPlayer: el => go({ v: 'player', id: el.dataset.id, gid: el.dataset.g || null, lock: !!el.dataset.g }),
   pGroup(el) { cur().gid = el.dataset.id || null; render(); },
 
   buy(el) {
@@ -2827,6 +2843,15 @@ const A = {
     const d = new Date(s.start);
     const name = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${(g ? g.name : 'Pokerabend').trim().replace(/[^\wäöüÄÖÜéèàç-]+/g, '_')}.pdf`;
     try { shareOrDownload(sessionPdf(s), name, 'application/pdf'); }
+    catch (e) { console.error(e); alert('PDF-Export fehlgeschlagen: ' + e.message); }
+  },
+  gExportPdf() {
+    const c = cur(), g = G(c.id); if (!g) return;
+    const X = groupStats(g, c.until, c.kind); if (!X.ss.length) return;
+    const d = new Date(X.ss[X.ss.length - 1].start);
+    const kl = c.kind === 'cash' ? '_Cash' : c.kind === 'tour' ? '_Turniere' : '';
+    const name = `Statistik_${g.name.trim().replace(/[^\wäöüÄÖÜéèàç-]+/g, '_')}${kl}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.pdf`;
+    try { shareOrDownload(groupPdf(g, c.until, c.kind), name, 'application/pdf'); }
     catch (e) { console.error(e); alert('PDF-Export fehlgeschlagen: ' + e.message); }
   },
   pShareImg() {
