@@ -24,8 +24,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `bildschirm.png` | Screenshot (Referenz), wird von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 30 → nächste 31).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v30` → `pokerrunde-v31`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 31 → nächste 32).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v31` → `pokerrunde-v32`).
 3. Inline-JavaScript auf Syntaxfehler prüfen (Script aus `index.html` extrahieren, `node --check`).
 4. Wenn möglich die betroffenen Abläufe im Browser durchspielen (z. B. Playwright mit iPhone-Viewport). Was nicht getestet werden konnte, offen sagen.
 5. Nur Dateien ändern, die für die Änderung nötig sind.
@@ -62,7 +62,9 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Nachgetragene Abende (`noTime`): keine Zeitwerte, fliessen nicht in Dauer/CHF/h der Statistik ein. Im CSV bleibt «Dauer h» leer.
 - Spieler können später dazustossen (`joined`) und früher gehen (`left` + Endbetrag). Beim Dazustossen sind Gruppenmitglieder, alle übrigen aktiven Mitglieder (werden dabei in die Gruppe aufgenommen) oder ein neues Mitglied wählbar.
 - Endbeträge (Abschluss und früher Gehen) wahlweise als «Betrag» oder «Chips zählen» (Anzahl je Farbe × Chipwerte des Abends). Wahl wird gemerkt. Ohne Chips nur Betrag. Früher gegangene Spieler behalten beim Abschluss ihren ausbezahlten Betrag.
-- Gruppenstatistik mit Stichtag («Statistik bis und mit»). Im PDF umfasst die Gruppenstatistik nur Abende bis und mit dem exportierten Abend.
+- Gruppenstatistik mit Stichtag («Statistik bis und mit»). Im PDF eines Abends umfasst die Gruppenstatistik nur Abende bis und mit dem exportierten Abend.
+- Gruppenstatistik als eigenes PDF (`groupPdf` → `groupPdfSection(d, g, until, kind, own)`), mit aktuellem Filter und Stichtag; Dateiname `Statistik_Gruppe[_Cash|_Turniere]_JJJJMMTT.pdf` (Datum des letzten enthaltenen Abends).
+- Spielerkarte aus einer Gruppe geöffnet (Mitglieder-Tab oder Statistik der Gruppe): `lock`, nur Abende dieser Gruppe, ohne Gruppenwahl; Export ebenfalls nur diese Gruppe. Aus dem Haupttab «Mitglieder»: alle Gruppen mit Gruppenwahl.
 - PDF-Dateiname: `JJJJMMTT_Gruppenname.pdf` (Datum des Abends).
 - Chips: nur die 5 Farben Blau, Rot, Weiss, Grün, Schwarz (`CHIP_COLORS`), jede höchstens einmal pro Gruppe, nach Wert sortiert. Standard: 0.10/0.20/0.50/1.00/2.00 CHF, 10/10/10/6/3 Stück = CHF 20.00. Ein neuer Abend speichert Blinds und Chips als Kopie.
 - Neuer Abend: Schritt 1 (Start/Datum, Standort optional, Teilnehmer) → «Weiter» → Schritt 2 (Chipaufteilung pro Spieler und gesamt) → «Starten».
