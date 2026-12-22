@@ -185,7 +185,7 @@ table.wt td{white-space:normal}.wk .li:not(:has(.wnr)){display:block}table.wt td
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '31';
+const APP_VERSION = '32';
 const BACKUP_DAYS = 365;
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -197,7 +197,7 @@ const Storage = {
     return new Promise((res, rej) => {
       const r = indexedDB.open('pokerrunde', 1);
       r.onupgradeneeded = () => r.result.createObjectStore('kv');
-      r.onsuccess = () => { this._db = r.result; res(this._db); };
+      r.onsuccess = () => { this._db = r.result; this._db.onclose = () => { this._db = null; }; res(this._db); };
       r.onerror = () => rej(r.error);
     });
   },
@@ -220,8 +220,10 @@ const Storage = {
 
 let D = { members: [], groups: [], sessions: [] };
 let META = { lastBackup: null };
-const save = () => Storage.set('data', D).catch(e => toast('Speichern fehlgeschlagen: ' + e));
-const saveMeta = () => Storage.set('meta', META).catch(() => {});
+// Erst nach erfolgreichem Laden wird gespeichert, sonst würden leere Daten den Bestand überschreiben
+let LOADED = false, loadErr = '';
+const save = () => LOADED ? Storage.set('data', D).catch(e => toast('Speichern fehlgeschlagen: ' + e)) : Promise.resolve();
+const saveMeta = () => LOADED ? Storage.set('meta', META).catch(() => {}) : Promise.resolve();
 
 /* ---------- Hilfsfunktionen ---------- */
 const $ = id => document.getElementById(id);
@@ -242,7 +244,8 @@ const amtIn = c => c == null ? '' : (c / 100).toFixed(2);
 const pad = n => String(n).padStart(2, '0');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const dtLocal = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-const fDate = t => new Date(t).toLocaleDateString('de-CH', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+const DF = new Intl.DateTimeFormat('de-CH', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+const fDate = t => DF.format(new Date(t));
 const fTime = t => new Date(t).toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' });
 const fDur = ms => { const m = Math.max(0, Math.round(ms / 60000)), h = Math.floor(m / 60); return h ? `${h} h ${pad(m % 60)} min` : `${m} min`; };
 const pctS = r => (r < 0 ? '−' : '') + Math.abs(Math.round(r * 100)) + ' %';
@@ -357,7 +360,7 @@ function tourNorm(t) {
   t.tables = Object.assign(d.tables, t.tables || {});
   return t;
 }
-const normSessions = () => D.sessions.forEach(s => { if (isTour(s) && s.tour) { tourNorm(s.tour); if (!s.tour.clock && s.status === 'open') s.tour.clock = { t: Date.now(), brk: false }; } });
+const normSessions = (list = D.sessions) => list.forEach(s => { if (isTour(s) && s.tour) { tourNorm(s.tour); if (!s.tour.clock && s.status === 'open') s.tour.clock = { t: Date.now(), brk: false }; } });
 
 /* ---------- Blind-Timer ---------- */
 // Wandzeit, zu der ab a die Spielzeit ms abgelaufen ist (Pausen stehen still)
@@ -380,7 +383,8 @@ function clk(s) {
   if (!t.clock) { const ev = s.events.filter(e => e.type === 'level').pop(); t.clock = { t: ev ? ev.t : s.start, brk: false }; }
   return t.clock;
 }
-const phaseMs = s => clk(s).brk ? s.tour.breaks.min * 60000 : (s.tour.levels[tLv(s)].min || 0) * 60000;
+// add = Korrektur mit −1/+1 min, gilt nur für den laufenden Abschnitt
+const phaseMs = s => Math.max(0, (clk(s).brk ? s.tour.breaks.min : s.tour.levels[tLv(s)].min || 0) * 60000 + (clk(s).add || 0));
 function remain(s, now) { now = now || Date.now(); const c = clk(s); return phaseMs(s) - (now - c.t - pausedMs(s, c.t, now)); }
 const fClock = ms => { const x = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(x / 60) + ':' + String(x % 60).padStart(2, '0'); };
 // Abgelaufene Phasen weiterschalten; liefert die letzte Änderung oder null
@@ -469,7 +473,7 @@ function timerLoop() {
         toast(ch === 'break' ? `Pause ${s.tour.breaks.min} min` : `Level ${i + 1}: ${lvTxt(s.tour, i)}${s.tour.rebuy.on && i + 1 === s.tour.rebuy.until + 1 ? ' · Rebuy-Phase beendet' : ''}`);
       }
     }
-    const r = remain(s), w = s.tour.timer.warn, k = s.id + ':' + tLv(s) + ':' + clk(s).brk + ':' + clk(s).t;
+    const r = remain(s), w = s.tour.timer.warn, k = s.id + ':' + tLv(s) + ':' + clk(s).brk + ':' + clk(s).t + ':' + (clk(s).add || 0);
     if (w > 0 && r > 0 && r <= w * 60000 && warnKey !== k) { warnKey = k; if (s.tour.timer.sound && !isPaused(s)) beep(1, 0.4, 880); }
   });
   const big = $('big'), bs = big.dataset.s && S(big.dataset.s);
@@ -525,7 +529,8 @@ function bountyCalc(s, winner) {
   const B = bountyOf(s), pko = isPko(s), cash = {}, head = {};
   if (!B) return { cash, head };
   s.players.forEach(p => { cash[p.memberId] = 0; head[p.memberId] = 0; });
-  s.events.slice().sort((a, b) => a.t - b.t).forEach(e => {
+  // Reihenfolge der Erfassung, nicht Uhrzeit: bei nachgetragenen Turnieren liegt der Start evtl. nach den Einträgen
+  s.events.forEach(e => {
     if (e.type === 'buyin' && head[e.memberId] != null) { head[e.memberId] += B; return; }
     const v = bustVictim(e); if (!v || head[v] == null) return;
     const k = bustKiller(e), h = head[v]; head[v] = 0;
@@ -720,7 +725,7 @@ function tourSettingsHtml(t, isGroup) {
   h += `<h3>Blindstruktur${ib('levels')}</h3><div class="card"><div class="lvrow chhead"><span>Level</span><span>Small Blind</span><span>Big Blind</span><span>Min.</span><span></span></div>`;
   t.levels.forEach((L, i) => {
     h += `<div class="lvrow"><b>${i + 1}</b><input inputmode="numeric" data-ts="sb" data-i="${i}" value="${L.sb}"><input inputmode="numeric" data-ts="bb" data-i="${i}" value="${L.bb}"><input inputmode="numeric" data-ts="min" data-i="${i}" value="${L.min}">
-      <button class="ibtn" data-a="lvDel" data-i="${i}" aria-label="Level löschen">✕</button></div>`;
+      ${t.level != null && i <= t.level ? '<span></span>' : `<button class="ibtn" data-a="lvDel" data-i="${i}" aria-label="Level löschen">✕</button>`}</div>`;
   });
   h += `<button class="btn block" data-a="lvAdd">+ Level hinzufügen</button></div>`;
   h += `<h3>Pausen${ib('breaks')}</h3><div class="card">${tg('brkOn', t.breaks.on, 'Pausen einplanen')}`;
@@ -824,6 +829,7 @@ function tourResultHtml(s) {
   if (s.noTime) h += `<div class="mu" style="margin:0 2px 8px">Nachgetragenes Turnier${ib('noTime')}</div>`;
   const hasB = st.players.some(p => p.bounty);
   h += `<div class="mu" style="margin:0 2px 8px">${st.players.length} Spieler · bis Level ${tLv(s) + 1} · Auszahlung ${payTxt(t, st.players.length)}${hasB ? ` · Bounties ${chf(st.players.reduce((a, p) => a + p.bounty, 0))}` : ''}</div>`;
+  if (st.diff !== 0) h += `<div class="banner err">⚠️ Kontrollsumme stimmt nicht: Auszahlung ${chf(st.endSum)}, Einsätze ${chf(st.pot)} (Differenz ${sgn(st.diff)}). <u data-a="reopen">Turnier wieder öffnen</u> und neu abschliessen.</div>`;
   h += `<h3>Resultat</h3><div class="card tw"><table><tr><th>Spieler</th><th>Platz</th><th>Einsätze</th><th>Preisgeld</th>${hasB ? '<th>Bounty</th>' : ''}<th>Netto</th><th>KOs</th></tr>`;
   order.forEach(pl => {
     const p = st.map[pl.memberId], pc = pl.place;
@@ -877,13 +883,40 @@ function sessStats(s) {
   return { s, players: arr, map, pot, endSum, diff: endSum - pot, dur: s.noTime ? null : Math.max(0, end - s.start - pausedMs(s, s.start, end)), pause: s.noTime ? 0 : pausedMs(s, s.start, end) };
 }
 
+// Ausgleich mit möglichst wenigen Überweisungen: Spieler in möglichst viele Gruppen aufteilen, die in sich aufgehen
+// (jede Gruppe mit k Spielern braucht höchstens k−1 Überweisungen). Exakt bis 14 Spieler, darüber Näherung.
 function settleTx(players) {
-  const cr = players.filter(p => p.net > 0).map(p => ({ id: p.id, v: p.net })).sort((a, b) => b.v - a.v);
-  const db = players.filter(p => p.net < 0).map(p => ({ id: p.id, v: -p.net })).sort((a, b) => b.v - a.v);
+  let P = players.filter(p => p.net).map(p => ({ id: p.id, v: p.net })).sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
+  const groups = [];
+  // genau passende Paare zuerst
+  for (let i = 0; i < P.length; i++) {
+    const j = P.findIndex((q, k) => k > i && q.v === -P[i].v);
+    if (j > 0) { groups.push([P[i], P[j]]); P.splice(j, 1); P.splice(i, 1); i--; }
+  }
+  const n = P.length;
+  if (n > 14 || n < 3) groups.push(P);
+  else {
+    const N = 1 << n, sum = new Float64Array(N), cnt = new Int8Array(N), last = new Int8Array(N);
+    for (let m = 1; m < N; m++) {
+      const lo = 31 - Math.clz32(m & -m);
+      sum[m] = sum[m & (m - 1)] + P[lo].v;
+      let b = -1;
+      for (let i = 0; i < n; i++) if (m >> i & 1 && cnt[m ^ (1 << i)] > b) { b = cnt[m ^ (1 << i)]; last[m] = i; }
+      cnt[m] = b + (sum[m] === 0 ? 1 : 0);
+    }
+    let g = [];
+    for (let m = N - 1; m; m ^= 1 << last[m]) { if (sum[m] === 0 && g.length) { groups.push(g); g = []; } g.push(P[last[m]]); }
+    groups.push(g);
+  }
+  return groups.flatMap(settleGroup).sort((a, b) => b.v - a.v);
+}
+function settleGroup(g) {
+  const cr = g.filter(p => p.v > 0).map(p => ({ id: p.id, v: p.v })).sort((a, b) => b.v - a.v);
+  const db = g.filter(p => p.v < 0).map(p => ({ id: p.id, v: -p.v })).sort((a, b) => b.v - a.v);
   const tx = []; let i = 0, j = 0;
   while (i < db.length && j < cr.length) {
     const x = Math.min(db[i].v, cr[j].v);
-    if (x > 0) tx.push({ from: db[i].id, to: cr[j].id, v: x });
+    tx.push({ from: db[i].id, to: cr[j].id, v: x });
     db[i].v -= x; cr[j].v -= x;
     if (db[i].v === 0) i++;
     if (cr[j].v === 0) j++;
@@ -1003,10 +1036,16 @@ function go(v) { hideToast(); stack.push(v); render(); window.scrollTo(0, 0); }
 function back() { if (stack.length > 1) { hideToast(); stack.pop(); render(); } }
 function setTab(t) { hideToast(); stack = [{ v: t }]; render(); window.scrollTo(0, 0); }
 
+function loadView() {
+  if (!loadErr) return { title: 'Pokerrunde', html: '<div class="empty">Daten werden geladen …</div>' };
+  return { title: 'Daten nicht lesbar', html: `<div class="banner err" style="cursor:default">⚠️ Die gespeicherten Daten konnten nicht gelesen werden. Es wird nichts überschrieben.<div class="mu">${esc(loadErr)}</div></div>
+    <button class="btn pri block big" data-a="reload">Erneut versuchen</button>
+    <div class="note">Hilft das nicht: App ganz schliessen und neu öffnen. Die App nicht vom Homescreen löschen, sonst gehen die Daten verloren.</div>` };
+}
 function render() {
   const c = cur();
   let r;
-  try { r = VIEWS[c.v](c); }
+  try { r = LOADED ? VIEWS[c.v](c) : loadView(); }
   catch (e) { console.error(e); r = { title: 'Fehler', html: `<div class="banner err">${esc(e.message)}</div>` }; }
   if (!r) { if (stack.length > 1) { stack.pop(); return render(); } r = { title: '', html: '' }; }
   $('title').textContent = r.title;
@@ -1093,7 +1132,11 @@ const VIEWS = {
   settle(c) {
     const s = S(c.id); if (!s) return null;
     const st = sessStats(s), mode = endMode(s);
-    if (!c.draft) { c.draft = {}; s.players.forEach(p => { c.draft[p.memberId] = { amt: amtIn(p.end), cnt: p.chipCount || null }; }); }
+    if (!c.draft) {
+      // nicht abgeschlossene Eingaben wieder anzeigen; wer schon gegangen ist, behält den ausbezahlten Betrag
+      const old = s.status === 'open' && s.endDraft || {};
+      c.draft = {}; s.players.forEach(p => { const o = !p.left && old[p.memberId]; c.draft[p.memberId] = o ? { amt: o.amt || '', cnt: o.cnt || null } : { amt: amtIn(p.end), cnt: p.chipCount || null }; });
+    }
     let h = `<h3>Endbeträge erfassen${ib('endAmount')}</h3>`;
     if (sessChips(s).length) h += endModeSeg(mode, 'endMode');
     st.players.slice().sort((a, b) => mName(a.id).localeCompare(mName(b.id), 'de')).forEach(p => {
@@ -1249,6 +1292,7 @@ function liveHtml(s) {
 }
 
 function logHtml(s, collapsed) {
+  const del = e => isTour(s) && s.status === 'closed' ? '' : `<button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button>`;
   const ev = s.events.concat(
     s.players.filter(p => p.joined).map(p => ({ t: p.joined, type: 'join', memberId: p.memberId })),
     s.players.filter(p => p.left).map(p => ({ t: p.left, type: 'leave', memberId: p.memberId, amount: p.end })),
@@ -1271,7 +1315,7 @@ function logHtml(s, collapsed) {
       return;
     }
     if (e.type === 'addon') {
-      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · Add-on ${chf(e.amount)}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
+      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · Add-on ${chf(e.amount)}</span>${del(e)}</div>`;
       return;
     }
     if (e.type === 'break') {
@@ -1279,15 +1323,15 @@ function logHtml(s, collapsed) {
       return;
     }
     if (e.type === 'bust') {
-      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · raus${e.by ? `, rausgeworfen von ${esc(mName(e.by))}` : ''}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
+      h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · raus${e.by ? `, rausgeworfen von ${esc(mName(e.by))}` : ''}</span>${del(e)}</div>`;
       return;
     }
     if (e.type === 'join' || e.type === 'leave') {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · ${e.type === 'join' ? 'stösst dazu' : 'geht, ausbezahlt ' + chf(e.amount)}</span></div>`;
       return;
     }
-    const t = e.type === 'buyin' ? `${isTour(s) ? (s.events.filter(x => x.type === 'buyin' && x.memberId === e.memberId && x.t < e.t).length ? 'Rebuy' : 'Einsatz') : 'Buy-in'} ${chf(e.amount)}` : `All-in ${e.won ? 'gewonnen' : e.bust === false ? 'verloren, noch Chips' : 'verloren, raus'}${e.opp ? ` gegen ${esc(mName(e.opp))}` : ''}${e.won && e.oppBust ? ', Gegner raus' : ''}`;
-    h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · ${t}</span><button class="ibtn" data-a="delEvent" data-id="${e.id}" aria-label="Löschen">✕</button></div>`;
+    const t = e.type === 'buyin' ? `${isTour(s) ? (s.events.find(x => x.type === 'buyin' && x.memberId === e.memberId) !== e ? 'Rebuy' : 'Einsatz') : 'Buy-in'} ${chf(e.amount)}` : `All-in ${e.won ? 'gewonnen' : e.bust === false ? 'verloren, noch Chips' : 'verloren, raus'}${e.opp ? ` gegen ${esc(mName(e.opp))}` : ''}${e.won && e.oppBust ? ', Gegner raus' : ''}`;
+    h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · ${t}</span>${del(e)}</div>`;
   });
   h += `</div>`;
   return collapsed ? `<details><summary>Verlauf (${ev.length} Einträge)</summary>${h}</details>` : `<h3>Verlauf</h3>${h}`;
@@ -1331,11 +1375,12 @@ function statsHtml(g, c) {
   const all = closed.filter(s => kindOk(s, c.kind)).sort((a, b) => b.start - a.start);
   if (!all.length) return `<div class="empty">Noch keine abgeschlossenen Abende.<br>Statistiken erscheinen, sobald ein Abend abgeschlossen ist.</div>`;
   if (c.until != null && !all.some(s => s.start === c.until)) c.until = null;
-  const X = groupStats(g, c.until, c.kind);
+  const X = groupStats(g, c.until, c.kind), perDay = {};
+  all.forEach(s => { const k = fDate(s.start); perDay[k] = (perDay[k] || 0) + 1; });
   let h = hasT && hasC ? `<div class="chips">${[['all', 'Alle'], ['cash', 'Cash Game'], ['tour', 'Turniere']].map(([k, l]) => `<button class="chip ${c.kind === k ? 'on' : ''}" data-a="sKind" data-k="${k}">${l}</button>`).join('')}${ib('kind')}</div>` : '';
   h += `<label>Statistik bis und mit<select data-f="until">
     <option value="">Alle Abende (${all.length})</option>
-    ${all.map((s, i) => `<option value="${s.start}" ${c.until === s.start ? 'selected' : ''}>${fDate(s.start)}${s.location ? ' · ' + esc(s.location) : ''}${all.filter(x => fDate(x.start) === fDate(s.start)).length > 1 ? ', ' + fTime(s.start) : ''} (${all.length - i} Abend${all.length - i > 1 ? 'e' : ''})</option>`).join('')}
+    ${all.map((s, i) => `<option value="${s.start}" ${c.until === s.start ? 'selected' : ''}>${fDate(s.start)}${s.location ? ' · ' + esc(s.location) : ''}${perDay[fDate(s.start)] > 1 ? ', ' + fTime(s.start) : ''} (${all.length - i} Abend${all.length - i > 1 ? 'e' : ''})</option>`).join('')}
   </select></label>`;
   h += `<div class="tiles">${tile('Abende', X.ss.length)}${tile('Ø Dauer', X.durAvg == null ? '–' : fDur(X.durAvg))}${tile('Ø Spieler', (Math.round(X.plAvg * 10) / 10).toLocaleString('de-CH'))}${tile('Ø Pot', chf(X.potAvg))}</div>`;
 
@@ -1919,6 +1964,16 @@ function updateLeaveSum() {
   el.textContent = r.v == null ? '–' : isNaN(r.v) ? 'ungültig' : chf(r.v);
 }
 
+// Angefangene Endbeträge am offenen Abend merken (überlebt «Zurück» und Schliessen der App)
+let draftTimer = null;
+function keepDraft() {
+  const c = cur(), s = c.v === 'settle' && S(c.id); if (!s || !c.draft) return;
+  const mode = endMode(s);
+  s.players.forEach(p => syncEnd($('app'), s, p.memberId, pMode(mode, p), c.draft[p.memberId] || (c.draft[p.memberId] = { amt: '', cnt: null })));
+  if (s.status !== 'open') return;
+  s.endDraft = c.draft;
+  clearTimeout(draftTimer); draftTimer = setTimeout(save, 300);
+}
 function updateSettleSum() {
   const box = document.querySelector('[data-sum]'); if (!box) return;
   const s = S(cur().id); if (!s) return;
@@ -2388,7 +2443,7 @@ const A = {
       ${pl.out ? '<button class="btn pri block" data-a="unbust">Doch nicht raus: zurück ins Turnier</button>' : ''}
       ${tablesOn(s) && !pl.out && s.status === 'open' ? `<button class="btn block" data-a="seatMove">Platz wechseln${pl.tbl ? ` (jetzt ${seatTxt(pl.tbl, pl.seat)})` : ''}</button>` : ''}
       <label>Zusätzlicher Einsatz (CHF)<input inputmode="decimal" data-f="cAmt" value="${amtIn(s.tour.fee)}"></label>
-      <button class="btn block" data-a="buyCustom">Einsatz buchen</button>
+      <button class="btn block" data-a="buyCustom">${pl.out ? 'Einsatz buchen und zurück ins Turnier' : 'Einsatz buchen'}</button>
       ${hasEv ? `<div class="mu" style="margin:8px 2px">Entfernen nicht möglich${ib('noRemove')}</div>` : '<button class="btn danger block" data-a="removePlayer">Aus Turnier entfernen (irrtümlich erfasst)</button>'}
       <button class="btn block" data-a="modalClose">Schliessen</button>`);
     if (pl.left) { leaveModal(); return; }
@@ -2427,8 +2482,12 @@ const A = {
   buyCustom() {
     const v = parseAmt(document.querySelector('[data-f=cAmt]').value);
     if (v == null || isNaN(v) || v <= 0) return toast('Ungültiger Betrag.');
-    const s = S(cur().id); addBuy(s, M.m, v); save(); closeModal(); render();
-    toast(`${mName(M.m)}: Buy-in ${chf(v)}`);
+    const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m), again = isTour(s) && !!pl.out;
+    if (again && !canRebuy(s, sessStats(s), M.m) && !confirm(`Nach den Rebuy-Regeln dieses Turniers ist kein Rebuy mehr möglich. ${mName(M.m)} trotzdem wieder ins Turnier nehmen?`)) return;
+    addBuy(s, M.m, v);
+    if (again) { pl.out = null; fixSeats(s); }
+    save(); closeModal(); render();
+    toast(`${mName(M.m)}: ${isTour(s) ? 'Einsatz' : 'Buy-in'} ${chf(v)}${again ? ', wieder im Turnier' : ''}`);
   },
   removePlayer() {
     const s = S(cur().id);
@@ -2496,9 +2555,19 @@ const A = {
   },
   delEvent(el) {
     const s = S(cur().id);
-    if (!confirm('Eintrag löschen?')) return;
-    const e = s.events.find(x => x.id === el.dataset.id), v = e && bustVictim(e), pl = v && s.players.find(p => p.memberId === v);
+    if (isTour(s) && s.status === 'closed') return toast('Zum Korrigieren das Turnier zuerst wieder öffnen.');
+    const e = s.events.find(x => x.id === el.dataset.id); if (!e) return;
+    // Rebuy gelöscht: der Spieler ist wieder ausgeschieden, wenn er danach keinen anderen Einsatz hat
+    let back = null;
+    if (isTour(s) && e.type === 'buyin') {
+      const pl = s.players.find(p => p.memberId === e.memberId), ev = s.events.filter(x => x !== e);
+      const k = ev.map(bustVictim).lastIndexOf(e.memberId);
+      if (pl && !pl.out && k >= 0 && !ev.slice(k + 1).some(x => x.type === 'buyin' && x.memberId === e.memberId)) back = { pl, t: ev[k].t };
+    }
+    if (!confirm(back ? `Rebuy löschen? ${mName(e.memberId)} gilt danach wieder als ausgeschieden.` : 'Eintrag löschen?')) return;
+    const v = bustVictim(e), pl = v && s.players.find(p => p.memberId === v);
     if (pl && pl.out === e.t) pl.out = null;
+    if (back) back.pl.out = back.t;
     s.events = s.events.filter(x => x !== e); save(); render();
   },
   bust(el) {
@@ -2522,6 +2591,8 @@ const A = {
     const s = S(cur().id), pl = s.players.find(p => p.memberId === M.m);
     if (!pl || !pl.out) return closeModal();
     s.events = s.events.filter(e => !(e.type === 'bust' && e.memberId === M.m && e.t === pl.out));
+    // Ausgeschieden durch All-in: All-in bleibt, gilt aber als «noch Chips» (kein Knockout, kein Bounty)
+    s.events.forEach(e => { if (e.type === 'allin' && e.t === pl.out && bustVictim(e) === M.m) { if (e.won) e.oppBust = false; else e.bust = false; } });
     pl.out = null; save(); closeModal(); render();
     toast(`${mName(M.m)} ist wieder im Turnier`);
   },
@@ -2547,6 +2618,7 @@ const A = {
   lvDel(el) {
     const t = tourObj(); if (!t) return;
     if (t.levels.length <= 1) return toast('Mindestens ein Level nötig.');
+    if (t.level != null && Number(el.dataset.i) <= t.level) return toast('Laufende und gespielte Levels können nicht gelöscht werden.');
     t.levels.splice(Number(el.dataset.i), 1);
     if (t.level != null) t.level = Math.min(t.level, t.levels.length - 1);
     save(); render();
@@ -2653,8 +2725,8 @@ const A = {
   clkAdj(el) {
     const s = S(cur().id); if (!timerOn(s)) return;
     const d = Number(el.dataset.d), c = clk(s);
-    if (d === 0) { if (!confirm('Restzeit dieses Abschnitts neu starten?')) return; c.t = Date.now(); }
-    else c.t = Math.min(Date.now(), c.t + d * 60000);
+    if (d === 0) { if (!confirm('Restzeit dieses Abschnitts neu starten?')) return; c.t = Date.now(); delete c.add; }
+    else c.add = (c.add || 0) + d * 60000;
     save(); render();
   },
   bigOpen() { const b = $('big'); b.dataset.s = cur().id; b.classList.remove('hidden'); bigRender(); },
@@ -2708,6 +2780,7 @@ const A = {
     const sum = Object.values(vals).reduce((a, v) => a + (v || 0), 0);
     if (sum !== st.pot && !confirm(`Kontrollsumme stimmt nicht (Differenz ${sgn(sum - st.pot)}). Trotzdem speichern?`)) return;
     s.players.forEach(p => { p.end = vals[p.memberId] || 0; setChipCount(s, p, pMode(mode, p), reads[p.memberId]); });
+    delete s.endDraft;
     if (s.status !== 'closed') { s.status = 'closed'; s.end = s.noTime ? s.start : Date.now(); (s.pauses || []).forEach(p => { if (!p.to) p.to = s.end; }); }
     save(); stack.pop(); render(); window.scrollTo(0, 0);
   },
@@ -2819,13 +2892,15 @@ const A = {
       `</div><div class="mu" style="margin:4px 2px">Gleichstand${ib('ties')}</div><button class="btn block" data-a="modalClose">Schliessen</button>`);
   },
   async checkUpdate() {
+    if (navigator.onLine === false) return toast('Kein Internet: Update-Prüfung nicht möglich.');
     toast('Suche Update …');
     try {
       const res = await fetch('index.html?v=' + Date.now(), { cache: 'no-store' });
+      if (!res.ok) throw new Error(res.status);
       const html = await res.text();
       const m = html.match(/APP_VERSION = '([\d.]+)'/);
       const remote = m ? m[1] : null;
-      if (!remote) return toast('Update-Prüfung nicht möglich (offline?).');
+      if (!remote) return toast('Update-Prüfung nicht möglich. Internetverbindung prüfen.');
       if (remote === APP_VERSION) return toast(`Version ${APP_VERSION} ist aktuell.`);
       if ('serviceWorker' in navigator) {
         const r = await navigator.serviceWorker.getRegistration();
@@ -2835,7 +2910,7 @@ const A = {
       }
       toast(`Version ${remote} gefunden, lade neu …`);
       setTimeout(() => location.reload(), 800);
-    } catch (e) { toast('Update-Prüfung nicht möglich (offline?).'); }
+    } catch (e) { toast('Update-Prüfung nicht möglich. Internetverbindung prüfen.'); }
   },
   exportPdf() {
     const s = S(cur().id), g = G(s.groupId);
@@ -2886,8 +2961,20 @@ const A = {
     const ok = await shareOrDownload(txt, `pokerrunde-backup-${today()}.json`, 'application/json');
     if (ok) { META.lastBackup = Date.now(); saveMeta(); render(); toast('Backup erstellt'); }
   },
+  reload() { location.reload(); },
   importJson() { $('importFile').value = ''; $('importFile').click(); }
 };
+
+// Prüft und ergänzt ein Backup, ohne die aktuellen Daten zu berühren. Liefert '' oder eine Fehlermeldung
+function checkBackup(d) {
+  const obj = x => !!x && typeof x === 'object' && !Array.isArray(x), all = (a, f) => Array.isArray(a) && a.every(f);
+  if (!all(d.members, m => obj(m) && m.id && typeof m.name === 'string')) return 'Mitglieder im Backup sind beschädigt.';
+  if (!all(d.groups, g => obj(g) && g.id && typeof g.name === 'string' && Array.isArray(g.memberIds))) return 'Gruppen im Backup sind beschädigt.';
+  if (!all(d.sessions, s => obj(s) && s.id && isFinite(s.start) && all(s.players, p => obj(p) && p.memberId) && all(s.events, obj) && (!isTour(s) || (obj(s.tour) && all(s.tour.levels, obj) && s.tour.levels.length)))) return 'Abende im Backup sind beschädigt.';
+  try { d.groups.forEach(groupDefaults); normSessions(d.sessions); d.sessions.forEach(sessStats); }
+  catch (e) { return 'Backup ist beschädigt (' + e.message + ').'; }
+  return '';
+}
 
 $('importFile').addEventListener('change', async ev => {
   const f = ev.target.files[0]; if (!f) return;
@@ -2895,10 +2982,11 @@ $('importFile').addEventListener('change', async ev => {
     const j = JSON.parse(await f.text());
     const d = j.data || j;
     if (!Array.isArray(d.members) || !Array.isArray(d.groups) || !Array.isArray(d.sessions)) throw new Error('Keine gültige Pokerrunde-Sicherung.');
+    const bad = checkBackup(d); if (bad) throw new Error(bad + ' Die bisherigen Daten bleiben unverändert.');
     if (!confirm(`Backup mit ${d.members.length} Mitgliedern, ${d.groups.length} Gruppen und ${d.sessions.length} Abenden importieren? Die aktuellen Daten werden überschrieben.`)) return;
-    D = { members: d.members, groups: d.groups, sessions: d.sessions };
-    D.groups.forEach(groupDefaults); normSessions();
-    await save(); setTab('data'); toast('Backup importiert');
+    const neu = { members: d.members, groups: d.groups, sessions: d.sessions };
+    await Storage.set('data', neu); // erst speichern, dann übernehmen
+    D = neu; setTab('data'); toast('Backup importiert');
   } catch (e) { alert('Import fehlgeschlagen: ' + e.message); }
 });
 
@@ -2911,7 +2999,7 @@ document.addEventListener('click', ev => {
 document.addEventListener('input', ev => {
   const t = ev.target;
   if (!t.classList.contains('endInp') && !t.classList.contains('cntInp')) return;
-  if (t.closest('#sheet')) updateLeaveSum(); else updateSettleSum();
+  if (t.closest('#sheet')) updateLeaveSum(); else { updateSettleSum(); keepDraft(); }
 });
 document.addEventListener('change', ev => {
   const el = ev.target;
@@ -3350,11 +3438,15 @@ Object.assign(A, {
 });
 
 (async function init() {
-  try {
-    const d = await Storage.get('data'); if (d) D = d;
-    D.groups.forEach(groupDefaults); normSessions();
-    const m = await Storage.get('meta'); if (m) META = m;
-  } catch (e) { toast('Speicher nicht verfügbar: ' + e); }
+  for (let k = 0; k < 3 && !LOADED; k++) {
+    try {
+      if (k) await new Promise(r => setTimeout(r, 300));
+      const d = await Storage.get('data'), m = await Storage.get('meta');
+      if (d) { d.groups.forEach(groupDefaults); normSessions(d.sessions); D = d; }
+      if (m) META = m;
+      LOADED = true; loadErr = '';
+    } catch (e) { Storage._db = null; loadErr = String(e && e.message || e); }
+  }
   render();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});

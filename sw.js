@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pokerrunde-v31';
+const CACHE_NAME = 'pokerrunde-v32';
 const CORE = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -16,6 +16,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
+  if (url.searchParams.has('v')) return; // Update-Prüfung: immer direkt aus dem Netz, nie aus dem Cache
   const networkFirst = req.mode === 'navigate' || /\/(index\.html|manifest\.json)?$/.test(url.pathname) || url.pathname.endsWith('.json') || url.pathname.endsWith('.html');
   if (networkFirst) {
     e.respondWith(fetch(req, { cache: 'no-store' }).then(res => {
