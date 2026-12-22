@@ -25,8 +25,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `tests/` | Browser-Tests (Playwright) und `run.sh`, werden von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 32 → nächste 33).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v32` → `pokerrunde-v33`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 33 → nächste 34).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v33` → `pokerrunde-v34`).
 3. `bash tests/run.sh` ausführen: prüft die Syntax des Inline-JavaScripts (`node --check`) und lässt alle Browser-Tests laufen. Alle müssen «ok» sein.
 4. Neue oder geänderte Abläufe im Browser durchspielen und dafür einen Test in `tests/` ergänzen oder anpassen. Was nicht getestet werden konnte, offen sagen.
    - Ein Test ist eine Datei `tests/NN_name.js` (Playwright, iPhone 13, lädt `index.html` per `file://`), erste Zeile `// Test: …`, und gibt am Ende `Fehler: []` aus (Seitenfehler und eigene Prüfungen). Ausgabeordner (Screenshots, PDFs) als 1. Argument.
@@ -74,7 +74,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Chips: nur die 5 Farben Blau, Rot, Weiss, Grün, Schwarz (`CHIP_COLORS`), jede höchstens einmal pro Gruppe, nach Wert sortiert. Standard: 0.10/0.20/0.50/1.00/2.00 CHF, 10/10/10/6/3 Stück = CHF 20.00. Ein neuer Abend speichert Blinds und Chips als Kopie.
 - Neuer Abend: Schritt 1 (Start/Datum, Standort optional, Teilnehmer) → «Weiter» → Schritt 2 (Chipaufteilung pro Spieler und gesamt) → «Starten».
 - Mitgliederstatistik (Spielerkarte) als Bild (`playerImage`) oder PDF (`playerPdf`) exportierbar; Daten aus `playerReport`, Dateiname `Statistik_Name_Gruppe_JJJJMMTT`.
-- Backup-Erinnerung erst nach 365 Tagen.
+- Backup-Erinnerung unter «Daten» wählbar: 30/60/90/180/365 Tage oder keine (0), Standard 90 (`META.backupDays`, wird im Backup unter `settings` mitgesichert).
 
 ## Turnier (Etappen 1 bis 4 umgesetzt)
 - Einschalten pro Gruppe unter Einstell. → «Turniermodus». Beim neuen Abend dann Wahl Cash Game / Turnier. Alle Turnier-Einstellungen sind auch im laufenden Turnier änderbar (wirkt nur auf dieses Turnier).

@@ -185,8 +185,8 @@ table.wt td{white-space:normal}.wk .li:not(:has(.wnr)){display:block}table.wt td
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '32';
-const BACKUP_DAYS = 365;
+const APP_VERSION = '33';
+const BACKUP_OPTS = [30, 60, 90, 180, 365, 0], BACKUP_STD = 90; // Tage, 0 = keine Erinnerung
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
 /* ---------- Speicher (IndexedDB) ---------- */
@@ -1173,6 +1173,7 @@ const VIEWS = {
     const n = D.sessions.length;
     let h = `<h3>Datensicherung${ib('backup')}</h3><div class="card">
       <div>Letzte Sicherung: <b>${META.lastBackup ? fDate(META.lastBackup) + ', ' + fTime(META.lastBackup) : 'noch nie'}</b></div>
+      <label>Backup-Erinnerung<select data-f="bkDays">${BACKUP_OPTS.map(n => `<option value="${n}" ${n === backupDays() ? 'selected' : ''}>${n ? `alle ${n} Tage` : 'keine Erinnerung'}</option>`).join('')}</select></label>
       <button class="btn pri block" data-a="exportJson">Backup exportieren (JSON)</button>
       <button class="btn block" data-a="importJson">Backup importieren</button></div>
       <h3>Bestand</h3><div class="card">${D.members.length} Mitglieder · ${D.groups.length} Gruppen · ${n} Abende</div>
@@ -1439,7 +1440,7 @@ function statsHtml(g, c) {
 
 const HELP = {
   endAmount: 'Endbetrag = Chips bzw. Geld, das ein Spieler am Schluss vor sich hat (CHF). Die Summe aller Endbeträge muss der Summe der Buy-ins entsprechen. «Betrag»: direkt in CHF eingeben. «Chips zählen»: Anzahl Chips je Farbe eingeben, der Betrag wird mit den Chipwerten des Abends berechnet. Wer früher gegangen ist, behält den ausbezahlten Betrag.',
-  backup: 'Die Daten liegen nur auf diesem Gerät. Safari und Homescreen-App speichern getrennt: Backup und Import immer in der Homescreen-App.',
+  backup: 'Die Daten liegen nur auf diesem Gerät. Safari und Homescreen-App speichern getrennt: Backup und Import immer in der Homescreen-App. Die Erinnerung erscheint auf der Seite «Gruppen», sobald das letzte Backup älter ist als gewählt.',
   gmembers: 'Entfernte Mitglieder bleiben in vergangenen Abenden und in der Statistik erhalten.',
   noTime: 'Nachgetragen ohne Uhrzeiten: Buy-ins und All-ins antippen, dann Endbeträge erfassen. Dauer, CHF/h und Zeit bis Rebuy entfallen.',
   pot: 'Pot: alle Buy-ins. Am Tisch: Pot minus das, was gegangenen Spielern bereits ausbezahlt wurde.',
@@ -2241,9 +2242,10 @@ function addBuy(s, memberId, amount, t) {
   s.events.push(e);
   return e;
 }
+const backupDays = () => BACKUP_OPTS.includes(META.backupDays) ? META.backupDays : BACKUP_STD;
 function backupDue() {
-  if (!D.sessions.length) return false;
-  return !META.lastBackup || Date.now() - META.lastBackup > BACKUP_DAYS * 86400000;
+  if (!D.sessions.length || !backupDays()) return false;
+  return !META.lastBackup || Date.now() - META.lastBackup > backupDays() * 86400000;
 }
 async function shareOrDownload(content, name, type) {
   const blob = content instanceof Blob ? content : new Blob([content], { type });
@@ -2957,7 +2959,7 @@ const A = {
     } catch (e) { console.error(e); alert('Bild-Export fehlgeschlagen: ' + e.message); }
   },
   async exportJson() {
-    const txt = JSON.stringify({ app: 'pokerrunde', format: 1, exported: new Date().toISOString(), data: D });
+    const txt = JSON.stringify({ app: 'pokerrunde', format: 1, exported: new Date().toISOString(), settings: { backupDays: backupDays() }, data: D });
     const ok = await shareOrDownload(txt, `pokerrunde-backup-${today()}.json`, 'application/json');
     if (ok) { META.lastBackup = Date.now(); saveMeta(); render(); toast('Backup erstellt'); }
   },
@@ -2986,7 +2988,9 @@ $('importFile').addEventListener('change', async ev => {
     if (!confirm(`Backup mit ${d.members.length} Mitgliedern, ${d.groups.length} Gruppen und ${d.sessions.length} Abenden importieren? Die aktuellen Daten werden überschrieben.`)) return;
     const neu = { members: d.members, groups: d.groups, sessions: d.sessions };
     await Storage.set('data', neu); // erst speichern, dann übernehmen
-    D = neu; setTab('data'); toast('Backup importiert');
+    D = neu;
+    if (j.settings && BACKUP_OPTS.includes(j.settings.backupDays)) { META.backupDays = j.settings.backupDays; saveMeta(); }
+    setTab('data'); toast('Backup importiert');
   } catch (e) { alert('Import fehlgeschlagen: ' + e.message); }
 });
 
@@ -3099,6 +3103,7 @@ document.addEventListener('change', ev => {
     }
     updateChipSum(g); save(); return;
   }
+  if (el.dataset.f === 'bkDays') { META.backupDays = Number(el.value); saveMeta(); toast(META.backupDays ? `Erinnerung alle ${META.backupDays} Tage` : 'Keine Erinnerung'); return; }
   if (el.dataset.f !== 'until') return;
   cur().until = ev.target.value ? Number(ev.target.value) : null;
   render();
