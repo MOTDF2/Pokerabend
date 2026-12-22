@@ -25,8 +25,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `tests/` | Browser-Tests (Playwright) und `run.sh`, werden von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 31 → nächste 32).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v31` → `pokerrunde-v32`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 32 → nächste 33).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v32` → `pokerrunde-v33`).
 3. `bash tests/run.sh` ausführen: prüft die Syntax des Inline-JavaScripts (`node --check`) und lässt alle Browser-Tests laufen. Alle müssen «ok» sein.
 4. Neue oder geänderte Abläufe im Browser durchspielen und dafür einen Test in `tests/` ergänzen oder anpassen. Was nicht getestet werden konnte, offen sagen.
    - Ein Test ist eine Datei `tests/NN_name.js` (Playwright, iPhone 13, lädt `index.html` per `file://`), erste Zeile `// Test: …`, und gibt am Ende `Fehler: []` aus (Seitenfehler und eigene Prüfungen). Ausgabeordner (Screenshots, PDFs) als 1. Argument.
@@ -38,9 +38,9 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Keine externen Abhängigkeiten: kein CDN, keine Webfonts, keine Bibliotheken. Die App muss vollständig offline laufen.
 - PDF wird mit dem eigenen Generator erzeugt (`class PdfDoc`, `sessionPdf`, `groupPdfSection`). Nur WinAnsi-Zeichen, Emojis werden im PDF weggelassen.
 - CSV: Semikolon als Trenner, BOM (`﻿`) am Anfang.
-- Speicher: IndexedDB über `Storage.get/set`, Schlüssel `data` (alle Daten) und `meta` (z. B. letztes Backup). Kein `localStorage`.
+- Speicher: IndexedDB über `Storage.get/set`, Schlüssel `data` (alle Daten) und `meta` (z. B. letztes Backup). Kein `localStorage`. Gespeichert wird erst nach erfolgreichem Laden (`LOADED`); bei Lesefehlern erscheint `loadView`, nichts wird überschrieben. Backup-Import: zuerst `checkBackup`, dann speichern, dann übernehmen.
 - Teilen: `navigator.share({ files: [file] })` **ohne** `title`/`text` (sonst legt iOS eine zusätzliche Textdatei an). Fallback: Download-Link.
-- Service Worker: `index.html`/JSON network-first mit `cache: 'no-store'`, Icons cache-first, `skipWaiting()` + `clients.claim()`. Registrierung mit `updateViaCache: 'none'`. Unter «Daten» gibt es «Nach Update suchen».
+- Service Worker: `index.html`/JSON network-first mit `cache: 'no-store'`, Icons cache-first, `skipWaiting()` + `clients.claim()`. Anfragen mit `?v=` (Update-Prüfung) laufen am Service Worker vorbei. Registrierung mit `updateViaCache: 'none'`. Unter «Daten» gibt es «Nach Update suchen».
 
 ## Datenmodell (Beträge immer als Ganzzahl in Rappen)
 - `D = { members, groups, sessions }`
@@ -49,13 +49,14 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Abend: `{ id, groupId, start, end, status: 'open'|'closed', mode?, noTime?, location?, blinds: { sb, bb }, chips, tour?, players: [{ memberId, end, left?, joined?, chipCount?, out?, place? }], events, pauses: [{ from, to }] }`
 - Turnier: `mode: 'turnier'` (fehlt = Cash Game). Gruppe hat `tour = { on, fee, chips, levels: [{ sb, bb, min }], ante: { on, type: 'bb'|'all', from }, rebuy: { on, until, max }, payout: { mode: 'auto'|'fix', fix: [%] }, ko, breaks: { on, after: [Level], min }, timer: { on, sound, warn, wake }, addon: { on, fee, chips, at }, bounty: { on, amt, type: 'fix'|'pko', auto }, colorUp, tables: { on, seats } }` (Standardwerte über `tourDefaults`). Abend hat eine Kopie ohne `on`, dazu `level` (Index) und `clock: { t, brk }` (Start des laufenden Abschnitts, `brk` = Pausen-Level) `cu: [Farben]` (Color-up erledigt), `tbls: [Tischnummern]` (offene Tische) und `final?` (Finaltisch gebildet). Turnier-Kopien in Abenden werden beim Laden und Import mit `tourNorm`/`normSessions` ergänzt. Turnierchips in Punkten, nicht Rappen. Spieler: `out` = Zeitpunkt Ausscheiden, `place` = Schlussplatz, `bounty` = gewonnene Bounties in Rappen (in `end` enthalten; Preisgeld = `end − bounty`, in `sessStats` als `prize`), `tbl`/`seat` = Tisch und Sitz.
 - `chipCount`: `{ blau: n, rot: n, … }`, nur gesetzt, wenn der Endbetrag per Chipzählung erfasst wurde (zum Wiederherstellen beim Bearbeiten).
+- `endDraft` (Abend, optional): angefangene Endbeträge am offenen Abend (`keepDraft`), beim Abschluss gelöscht. `clock.add`: Korrektur in ms durch −1/+1 min, nur für den laufenden Abschnitt.
 - `META.endMode`: `'amt'` oder `'chips'`, zuletzt gewählte Erfassungsart für Endbeträge.
 - Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` `{ type: 'level', lv }` und `{ type: 'break', lv, min }` (Pause nach Level lv+1), `{ type: 'addon', memberId, amount }` (zählt zum Einsatz, nicht als Rebuy), `{ type: 'tables', txt }` (Platzwechsel, Tisch aufgelöst, Finaltisch)
 - Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden und beim Backup-Import (`groupDefaults`, `normChips`).
 
 ## Fachregeln
 - Cash Game und Turnier. Netto = Endbetrag − Summe Buy-ins (im Turnier: Preisgeld − Einsätze). Kontrollsumme: Summe Endbeträge = Summe Buy-ins.
-- Ausgleich: minimale Überweisungen zwischen Spielern (gilt, wenn Buy-ins nicht bar in eine Kasse bezahlt wurden).
+- Ausgleich: minimale Überweisungen zwischen Spielern (`settleTx`, exakt bis 14 Spieler ohne genau passende Paare, darüber Näherung) (gilt, wenn Buy-ins nicht bar in eine Kasse bezahlt wurden).
 - All-in hat 4 Ausgänge: Gewonnen – Gegner raus / Gewonnen – Gegner noch Chips / Verloren – raus / Verloren – noch Chips.
 - Knockout: Wer einen Gegner rauswirft, egal wer All-in ging. Nur mit erfasstem Gegner. Alte verlorene All-ins ohne `bust` zählen als Knockout, alte gewonnene ohne `oppBust` nicht.
 - Duelle (Nemesis, Lieblingsopfer, Direktduelle) zählen jedes All-in mit Gegner.
@@ -81,13 +82,14 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Ante: `bb` = Big-Blind-Ante (BB zahlt für alle, Höhe = BB), `all` = klassisch (jeder, rund 1/8 BB).
 - Auszahlung automatisch: bis 5 Spieler 100 %, 6–8: 65/35, 9–15: 50/30/20, ab 16: 45/27/17/11. Beträge auf ganze Franken, Rest an Platz 1. Preispool = Summe Einsätze inkl. Rebuys.
 - «Raus» setzt `out` und optional, wer rausgeworfen hat (zählt als Knockout). Bleibt 1 Spieler übrig → «Turnier abschliessen»: Plätze nach Ausscheide-Reihenfolge, Endbetrag = Preisgeld.
-- Level manuell mit ‹ ›, jeder Wechsel als `level`-Ereignis. Nach Ende der Rebuy-Phase kein Rebuy mehr.
+- Level manuell mit ‹ ›, jeder Wechsel als `level`-Ereignis. Nach Ende der Rebuy-Phase kein Rebuy mehr (Ausnahme: ⋯ → «Einsatz buchen und zurück ins Turnier» mit Rückfrage). Im Turnier sind nur künftige Levels löschbar.
+- «Doch nicht raus» nach einem All-in: das All-in bleibt, zählt aber als «noch Chips». Rebuy im Verlauf gelöscht: Spieler ist wieder raus. Am abgeschlossenen Turnier ist der Verlauf gesperrt (zuerst wieder öffnen).
 - Blind-Timer (Standard ein): Restzeit pro Level, schaltet automatisch weiter (auch rückwirkend, wenn die App im Hintergrund war). ⏸ nutzt die normalen Pausen (`pauses`), Timer steht still. −1/+1 min, ↺ Neustart, ⛶ Grossanzeige (`#big`, Klasse `bigview`; `.big` ist schon für grosse Knöpfe belegt) mit Chips und Punktwerten ohne bereits ersetzte (`cu`) sowie Color-up- und Tisch-Hinweisen (`bigTips`). Pausen unter 1 min werden nicht gespeichert; dann wird `clock.t` um die Pausendauer verschoben, sonst springt der Timer.
 - Pausen-Levels: Standard nach Level 4 und 8, je 10 min. ‹ in der Pause startet das Level davor neu, › beginnt das nächste Level.
 - Ton per Web Audio (Freigabe bei jeder Berührung, `audioUnlock`), Warnung 1 min vor Levelende, Bildschirm wach per Screen Wake Lock. Beides nur, solange die App im Vordergrund ist; auf dem iPhone ungeprüft.
 - Nachgetragene Turniere (`noTime`) und Timer aus: kein Timer, Level nur manuell.
 - Add-on (Standard aus): Preis CHF 20, 10'000 Punkte, während Level 4 und der Pause danach; einmal pro Spieler, nur wer noch drin ist. Fliesst in den Preispool.
-- Bounty (Standard aus): Teil jedes Einsatzes/Rebuys (Standard `auto`: 1/4 des Einsatzes, auf 5 Rappen gerundet, folgt dem Einsatz; sonst eigener Betrag `amt`, kleiner als der Einsatz; Wert immer über `bAmt`). Alte Daten ohne `auto`: auto, wenn `amt` = 1/4 des Einsatzes. Art wählbar: Fix (ganzes Kopfgeld an den Rauswerfer) oder PKO (Hälfte bar, Hälfte aufs eigene Kopfgeld; Rebuy startet wieder beim Start-Bounty). Berechnung chronologisch in `bountyCalc`. Der Sieger erhält sein eigenes Kopfgeld. Bounties ohne erfassten Rauswerfer gehen in den Preispool. Preispool für Plätze = Summe Einsätze − ausbezahlte Bounties.
+- Bounty (Standard aus): Teil jedes Einsatzes/Rebuys (Standard `auto`: 1/4 des Einsatzes, auf 5 Rappen gerundet, folgt dem Einsatz; sonst eigener Betrag `amt`, kleiner als der Einsatz; Wert immer über `bAmt`). Alte Daten ohne `auto`: auto, wenn `amt` = 1/4 des Einsatzes. Art wählbar: Fix (ganzes Kopfgeld an den Rauswerfer) oder PKO (Hälfte bar, Hälfte aufs eigene Kopfgeld; Rebuy startet wieder beim Start-Bounty). Berechnung in `bountyCalc` in der Reihenfolge der Erfassung (nicht nach Uhrzeit). Der Sieger erhält sein eigenes Kopfgeld. Bounties ohne erfassten Rauswerfer gehen in den Preispool. Preispool für Plätze = Summe Einsätze − ausbezahlte Bounties.
 - Color-up-Hinweis (Standard ein): kleinste Chips, wenn ab dem aktuellen Level (in der Pause: ab dem nächsten) alle Blinds und Antes ein Vielfaches des nächstgrösseren Chips sind. «Erledigt» blendet ihn aus.
 - Titel des Turniers zusätzlich: Knockout-König, Bubble. Gruppentitel: Turnier-König (meiste Siege), Geldmaschine (beste ITM-Quote ab 3 Turnieren), Bubble-König. Rekord: Höchste Auszahlung in einem Turnier. ITM und Bubble zählen nach Preisgeld ohne Bounty.
 - Statistik mit Filter Alle / Cash Game / Turniere, Turniertabelle (Siege, ITM, Bubble, Ø Platz). CHF/h und Zeitwerte ohne Turniere.
