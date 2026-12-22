@@ -185,7 +185,7 @@ table.wt td{white-space:normal}.wk .li:not(:has(.wnr)){display:block}table.wt td
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '33';
+const APP_VERSION = '34';
 const BACKUP_OPTS = [30, 60, 90, 180, 365, 0], BACKUP_STD = 90; // Tage, 0 = keine Erinnerung
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -514,7 +514,16 @@ const addonOpen = s => !!s.tour.addon.on && tLv(s) + 1 === s.tour.addon.at;
 const bQuarter = fee => Math.round((fee || 0) / 20) * 5;
 const bAmt = t => t.bounty.auto ? bQuarter(t.fee) : t.bounty.amt;
 const bountyOf = s => isTour(s) && s.tour.bounty && s.tour.bounty.on ? bAmt(s.tour) : 0;
-const bountyTotal = s => bountyOf(s) * s.events.filter(e => e.type === 'buyin').length;
+// Bounty eines Einsatzes: festgehaltener Betrag (e.bty), sonst der aktuelle
+const buyBounty = (s, e) => bountyOf(s) ? e.bty ?? bAmt(s.tour) : 0;
+const bountyTotal = s => s.events.filter(e => e.type === 'buyin').reduce((a, e) => a + buyBounty(s, e), 0);
+// Betrag geändert, nachdem jemand ausgeschieden ist: bisherige Einsätze behalten den alten Bounty
+const hasBust = s => s.events.some(e => bustVictim(e));
+function keepBounty(s, old) {
+  if (!hasBust(s) || bAmt(s.tour) === old) return false;
+  s.events.forEach(e => { if (e.type === 'buyin' && e.bty == null) e.bty = old; });
+  return true;
+}
 const isPko = s => !!bountyOf(s) && s.tour.bounty.type === 'pko';
 // Wer hat bei diesem Ereignis rausgeworfen?
 function bustKiller(e) {
@@ -531,7 +540,7 @@ function bountyCalc(s, winner) {
   s.players.forEach(p => { cash[p.memberId] = 0; head[p.memberId] = 0; });
   // Reihenfolge der Erfassung, nicht Uhrzeit: bei nachgetragenen Turnieren liegt der Start evtl. nach den Einträgen
   s.events.forEach(e => {
-    if (e.type === 'buyin' && head[e.memberId] != null) { head[e.memberId] += B; return; }
+    if (e.type === 'buyin' && head[e.memberId] != null) { head[e.memberId] += buyBounty(s, e); return; }
     const v = bustVictim(e); if (!v || head[v] == null) return;
     const k = bustKiller(e), h = head[v]; head[v] = 0;
     if (!k || head[k] == null || k === v) return;
@@ -1468,7 +1477,7 @@ const HELP = {
   breaks: 'Pausen-Level: geplante Pause nach den angegebenen Levels. Der Timer zählt die Pause herunter und startet danach das nächste Level. Gut für Color-up (kleine Chips gegen grosse tauschen).',
   timer: 'Blind-Timer: zählt die Restzeit des Levels herunter und schaltet automatisch weiter. ⏸ hält den Timer an (zählt als Pause). −1 / +1 min korrigiert die Restzeit, ↺ startet sie neu, ⛶ zeigt eine Grossanzeige für den Tisch. Ton und Bildschirm-wach funktionieren nur, solange die App offen und im Vordergrund ist. iOS gibt den Ton erst nach einer Berührung frei.',
   addon: 'Add-on: einmaliger Zukauf von Punkten am Ende der Rebuy-Phase, unabhängig davon, ob man ausgeschieden ist. Jeder Spieler, der noch im Turnier ist, kann es einmal nehmen. Der Preis fliesst in den Preispool.',
-  bounty: 'Bounty (Kopfgeld): Ein Teil jedes Einsatzes und Rebuys ist ein Kopfgeld. Wer einen Spieler rauswirft, erhält dessen Bounty sofort gutgeschrieben. Der Sieger erhält zusätzlich seinen eigenen Bounty. Progressiv (PKO): Der Rauswerfer erhält die Hälfte des Kopfgelds bar, die andere Hälfte kommt auf sein eigenes Kopfgeld. Wer viele rauswirft, ist also mehr wert. Bei einem Rebuy startet das Kopfgeld wieder beim Start-Bounty. Standard ist 1/4 des Einsatzes; ein eigener Betrag ist möglich. Knockouts ohne erfassten Spieler: Bounty geht in den Preispool. Der Rest des Einsatzes bildet den Preispool für die Plätze.',
+  bounty: 'Bounty (Kopfgeld): Ein Teil jedes Einsatzes und Rebuys ist ein Kopfgeld. Wer einen Spieler rauswirft, erhält dessen Bounty sofort gutgeschrieben. Der Sieger erhält zusätzlich seinen eigenen Bounty. Progressiv (PKO): Der Rauswerfer erhält die Hälfte des Kopfgelds bar, die andere Hälfte kommt auf sein eigenes Kopfgeld. Wer viele rauswirft, ist also mehr wert. Bei einem Rebuy startet das Kopfgeld wieder beim Start-Bounty. Standard ist 1/4 des Einsatzes; ein eigener Betrag ist möglich. Wird der Betrag im laufenden Turnier geändert, gilt er für alle Einsätze, solange noch niemand ausgeschieden ist, danach nur für neue Einsätze. Knockouts ohne erfassten Spieler: Bounty geht in den Preispool. Der Rest des Einsatzes bildet den Preispool für die Plätze.',
   colorUp: 'Color-up: Werden die kleinsten Chips für Blinds und Ante nicht mehr gebraucht, tauscht man sie gegen grössere Chips. Reste, die nicht für einen ganzen grossen Chip reichen, werden per Chip-Race verteilt: Jeder Rest-Chip wird gegen eine Karte getauscht, die höchsten Karten erhalten je einen grossen Chip. Niemand scheidet durch das Chip-Race aus.',
   tables: 'Tische: Beim Start werden die Plätze ausgelost. Sind es mehr Spieler als Plätze pro Tisch, wird auf mehrere gleich grosse Tische verteilt. Eine Person erfasst für alle Tische. Die App schlägt Ausgleichen, Tisch auflösen und Finaltisch vor; geändert wird erst nach «Übernehmen». Sitzplan und Neu-Auslosen unter ⋯.',
   balance: 'Ausgleichen: Unterscheiden sich Tische um 2 oder mehr Spieler, wechseln so viele Spieler von den vollsten an die kleinsten Tische, bis die Tische höchstens 1 Spieler Unterschied haben. Alle nötigen Wechsel werden zusammen vorgeschlagen. Üblich wechselt, wer als Nächstes den Big Blind zahlen müsste; antippen ändert die Auswahl.',
@@ -3010,6 +3019,8 @@ document.addEventListener('change', ev => {
   if (el.dataset.ts) {
     const t = tourObj(); if (!t) return;
     const k = el.dataset.ts, i = Number(el.dataset.i);
+    const ses = cur().v === 'tourset' ? S(cur().id) : null, oldB = bAmt(t);
+    if (ses && (k === 'bountyOn' || k === 'bountyType') && hasBust(ses) && !confirm('Es ist bereits jemand ausgeschieden. Die Änderung wirkt auch auf die bisherigen Knockouts. Trotzdem ändern?')) return render();
     const int = (v, min) => { const n = Number(String(v).trim().replace(/[’'\s]/g, '')); return Number.isInteger(n) && n >= min ? n : null; };
     const bad = (msg, old) => { toast(msg); el.value = old; };
     let re = false;
@@ -3057,6 +3068,7 @@ document.addEventListener('change', ev => {
     else if (k === 'colorUp') t.colorUp = el.checked;
     else if (k === 'tblOn') { t.tables.on = el.checked; re = true; }
     else if (k === 'tblSeats') { const v = int(el.value, 2); if (v == null || v > 10) return bad('2 bis 10 Plätze.', t.tables.seats); t.tables.seats = v; }
+    if (ses && keepBounty(ses, oldB) && t.bounty.on) toast(`Bounty ${chf(bAmt(t))} gilt nur für neue Einsätze.`);
     save(); if (re) render(); return;
   }
   if (el.dataset.g || el.dataset.c) {

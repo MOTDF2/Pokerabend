@@ -1,4 +1,5 @@
-const CACHE_NAME = 'pokerrunde-v33';
+const CACHE_NAME = 'pokerrunde-v34';
+const NET_WAIT = 4000;
 const CORE = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -19,11 +20,15 @@ self.addEventListener('fetch', e => {
   if (url.searchParams.has('v')) return; // Update-Prüfung: immer direkt aus dem Netz, nie aus dem Cache
   const networkFirst = req.mode === 'navigate' || /\/(index\.html|manifest\.json)?$/.test(url.pathname) || url.pathname.endsWith('.json') || url.pathname.endsWith('.html');
   if (networkFirst) {
-    e.respondWith(fetch(req, { cache: 'no-store' }).then(res => {
-      const copy = res.clone();
-      if (res.ok) caches.open(CACHE_NAME).then(c => c.put(req, copy));
+    const cached = () => caches.match(req, { ignoreSearch: true }).then(r => r || (req.mode === 'navigate' ? caches.match('./index.html') : undefined));
+    const net = fetch(req, { cache: 'no-store' }).then(async res => {
+      if (res.ok) { const copy = res.clone(); e.waitUntil(caches.open(CACHE_NAME).then(c => c.put(req, copy)).catch(() => {})); }
       return res;
-    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('./index.html'))));
+    });
+    e.waitUntil(net.catch(() => {})); // späte Antwort trotzdem in den Cache legen
+    // Schlechter Empfang: nach NET_WAIT ms die gespeicherte Version, ohne gespeicherte weiter auf das Netz warten
+    const slow = new Promise(r => setTimeout(r, NET_WAIT)).then(cached).then(r => r || net);
+    e.respondWith(Promise.race([net, slow]).catch(() => cached().then(r => r || Response.error())));
   } else {
     e.respondWith(caches.match(req).then(r => r || fetch(req).then(res => {
       const copy = res.clone();

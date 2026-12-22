@@ -25,8 +25,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `tests/` | Browser-Tests (Playwright) und `run.sh`, werden von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 33 → nächste 34).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v33` → `pokerrunde-v34`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 34 → nächste 35).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v34` → `pokerrunde-v35`).
 3. `bash tests/run.sh` ausführen: prüft die Syntax des Inline-JavaScripts (`node --check`) und lässt alle Browser-Tests laufen. Alle müssen «ok» sein.
 4. Neue oder geänderte Abläufe im Browser durchspielen und dafür einen Test in `tests/` ergänzen oder anpassen. Was nicht getestet werden konnte, offen sagen.
    - Ein Test ist eine Datei `tests/NN_name.js` (Playwright, iPhone 13, lädt `index.html` per `file://`), erste Zeile `// Test: …`, und gibt am Ende `Fehler: []` aus (Seitenfehler und eigene Prüfungen). Ausgabeordner (Screenshots, PDFs) als 1. Argument.
@@ -40,7 +40,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - CSV: Semikolon als Trenner, BOM (`﻿`) am Anfang.
 - Speicher: IndexedDB über `Storage.get/set`, Schlüssel `data` (alle Daten) und `meta` (z. B. letztes Backup). Kein `localStorage`. Gespeichert wird erst nach erfolgreichem Laden (`LOADED`); bei Lesefehlern erscheint `loadView`, nichts wird überschrieben. Backup-Import: zuerst `checkBackup`, dann speichern, dann übernehmen.
 - Teilen: `navigator.share({ files: [file] })` **ohne** `title`/`text` (sonst legt iOS eine zusätzliche Textdatei an). Fallback: Download-Link.
-- Service Worker: `index.html`/JSON network-first mit `cache: 'no-store'`, Icons cache-first, `skipWaiting()` + `clients.claim()`. Anfragen mit `?v=` (Update-Prüfung) laufen am Service Worker vorbei. Registrierung mit `updateViaCache: 'none'`. Unter «Daten» gibt es «Nach Update suchen».
+- Service Worker: `index.html`/JSON network-first mit `cache: 'no-store'`, nach 4 s ohne Antwort (`NET_WAIT`) die gespeicherte Version, Icons cache-first, `skipWaiting()` + `clients.claim()`. Anfragen mit `?v=` (Update-Prüfung) laufen am Service Worker vorbei. Registrierung mit `updateViaCache: 'none'`. Unter «Daten» gibt es «Nach Update suchen».
 
 ## Datenmodell (Beträge immer als Ganzzahl in Rappen)
 - `D = { members, groups, sessions }`
@@ -89,7 +89,7 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - Ton per Web Audio (Freigabe bei jeder Berührung, `audioUnlock`), Warnung 1 min vor Levelende, Bildschirm wach per Screen Wake Lock. Beides nur, solange die App im Vordergrund ist; auf dem iPhone ungeprüft.
 - Nachgetragene Turniere (`noTime`) und Timer aus: kein Timer, Level nur manuell.
 - Add-on (Standard aus): Preis CHF 20, 10'000 Punkte, während Level 4 und der Pause danach; einmal pro Spieler, nur wer noch drin ist. Fliesst in den Preispool.
-- Bounty (Standard aus): Teil jedes Einsatzes/Rebuys (Standard `auto`: 1/4 des Einsatzes, auf 5 Rappen gerundet, folgt dem Einsatz; sonst eigener Betrag `amt`, kleiner als der Einsatz; Wert immer über `bAmt`). Alte Daten ohne `auto`: auto, wenn `amt` = 1/4 des Einsatzes. Art wählbar: Fix (ganzes Kopfgeld an den Rauswerfer) oder PKO (Hälfte bar, Hälfte aufs eigene Kopfgeld; Rebuy startet wieder beim Start-Bounty). Berechnung in `bountyCalc` in der Reihenfolge der Erfassung (nicht nach Uhrzeit). Der Sieger erhält sein eigenes Kopfgeld. Bounties ohne erfassten Rauswerfer gehen in den Preispool. Preispool für Plätze = Summe Einsätze − ausbezahlte Bounties.
+- Bounty (Standard aus): Teil jedes Einsatzes/Rebuys (Standard `auto`: 1/4 des Einsatzes, auf 5 Rappen gerundet, folgt dem Einsatz; sonst eigener Betrag `amt`, kleiner als der Einsatz; Wert immer über `bAmt`). Alte Daten ohne `auto`: auto, wenn `amt` = 1/4 des Einsatzes. Art wählbar: Fix (ganzes Kopfgeld an den Rauswerfer) oder PKO (Hälfte bar, Hälfte aufs eigene Kopfgeld; Rebuy startet wieder beim Start-Bounty). Berechnung in `bountyCalc` in der Reihenfolge der Erfassung (nicht nach Uhrzeit). Der Sieger erhält sein eigenes Kopfgeld. Betrag im laufenden Turnier geändert: vor dem ersten Ausscheiden für alle Einsätze, danach nur für neue (`keepBounty` hält den alten Betrag als `bty` am Buy-in-Ereignis fest, Betrag je Einsatz über `buyBounty`). Ein/Aus und Art wirken rückwirkend, mit Rückfrage. Bounties ohne erfassten Rauswerfer gehen in den Preispool. Preispool für Plätze = Summe Einsätze − ausbezahlte Bounties.
 - Color-up-Hinweis (Standard ein): kleinste Chips, wenn ab dem aktuellen Level (in der Pause: ab dem nächsten) alle Blinds und Antes ein Vielfaches des nächstgrösseren Chips sind. «Erledigt» blendet ihn aus.
 - Titel des Turniers zusätzlich: Knockout-König, Bubble. Gruppentitel: Turnier-König (meiste Siege), Geldmaschine (beste ITM-Quote ab 3 Turnieren), Bubble-König. Rekord: Höchste Auszahlung in einem Turnier. ITM und Bubble zählen nach Preisgeld ohne Bounty.
 - Statistik mit Filter Alle / Cash Game / Turniere, Turniertabelle (Siege, ITM, Bubble, Ø Platz). CHF/h und Zeitwerte ohne Turniere.
