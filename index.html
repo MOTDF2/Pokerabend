@@ -185,7 +185,7 @@ table.wt td{white-space:normal}.wk .li:not(:has(.wnr)){display:block}table.wt td
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '34';
+const APP_VERSION = '35';
 const BACKUP_OPTS = [30, 60, 90, 180, 365, 0], BACKUP_STD = 90; // Tage, 0 = keine Erinnerung
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -423,6 +423,8 @@ function beep(n, len, freq) {
 }
 // Bildschirm wach halten (Screen Wake Lock)
 let WL = null;
+// Einstellung unter «Daten»: wach, solange ein laufender Abend (auch Unterseiten davon) geöffnet ist
+const nightWake = () => !!META.wake && stack.some(v => { const s = v.v === 'session' && S(v.id); return s && s.status === 'open' && !s.noTime; });
 async function wakeWant(on) {
   if (!('wakeLock' in navigator)) return;
   try {
@@ -484,7 +486,7 @@ function timerLoop() {
     el.classList.toggle('warn', s.tour.timer.warn > 0 && r <= s.tour.timer.warn * 60000);
   });
   const ws = viewS || (bs && timerOn(bs) ? bs : null);
-  wakeWant(!!ws && ws.tour.timer.wake && !document.hidden);
+  wakeWant(!document.hidden && ((!!ws && ws.tour.timer.wake) || nightWake()));
 }
 function bigRender() { const b = $('big'), s = b.dataset.s && S(b.dataset.s); if (s && !b.classList.contains('hidden')) b.innerHTML = bigHtml(s); }
 function bigClose() { $('big').classList.add('hidden'); $('big').innerHTML = ''; }
@@ -1185,6 +1187,7 @@ const VIEWS = {
       <label>Backup-Erinnerung<select data-f="bkDays">${BACKUP_OPTS.map(n => `<option value="${n}" ${n === backupDays() ? 'selected' : ''}>${n ? `alle ${n} Tage` : 'keine Erinnerung'}</option>`).join('')}</select></label>
       <button class="btn pri block" data-a="exportJson">Backup exportieren (JSON)</button>
       <button class="btn block" data-a="importJson">Backup importieren</button></div>
+      <h3>Bildschirm${ib('wake')}</h3><div class="card"><label class="chk"><input type="checkbox" data-f="wakeOn" ${META.wake ? 'checked' : ''}> Während eines Abends aktiv lassen</label>${'wakeLock' in navigator ? '' : '<div class="mu">Dieses Gerät oder dieser Browser unterstützt das nicht.</div>'}</div>
       <h3>Bestand</h3><div class="card">${D.members.length} Mitglieder · ${D.groups.length} Gruppen · ${n} Abende</div>
       <h3>Info${ib('update')}</h3><div class="card"><div>Pokerrunde · Version ${APP_VERSION}</div><div class="mu">Cash Game und Turnier · offline · ohne Login</div>
       <button class="btn block" data-a="checkUpdate">Nach Update suchen</button></div>`;
@@ -1475,6 +1478,7 @@ const HELP = {
   payout: 'Auszahlungsschema: Verteilung des Preispools auf die Plätze. Beträge werden auf ganze Franken abgerundet, der Rest geht an Platz 1. Fest: eigene Prozente, die zusammen 100 ergeben.',
   ko: 'Knockout: Ein Spieler wirft einen anderen raus. Zählt für Knockout-König, Duelle und Rekorde.',
   breaks: 'Pausen-Level: geplante Pause nach den angegebenen Levels. Der Timer zählt die Pause herunter und startet danach das nächste Level. Gut für Color-up (kleine Chips gegen grosse tauschen).',
+  wake: 'Der Bildschirm schaltet sich nicht aus, solange ein laufender Abend geöffnet ist und die App im Vordergrund steht. Braucht mehr Akku. Im Stromsparmodus kann das Gerät es ablehnen. Nachgetragene Abende sind ausgenommen. Turniere mit Timer haben zusätzlich eine eigene Einstellung («Bildschirm wach halten»), die unabhängig davon gilt.',
   timer: 'Blind-Timer: zählt die Restzeit des Levels herunter und schaltet automatisch weiter. ⏸ hält den Timer an (zählt als Pause). −1 / +1 min korrigiert die Restzeit, ↺ startet sie neu, ⛶ zeigt eine Grossanzeige für den Tisch. Ton und Bildschirm-wach funktionieren nur, solange die App offen und im Vordergrund ist. iOS gibt den Ton erst nach einer Berührung frei.',
   addon: 'Add-on: einmaliger Zukauf von Punkten am Ende der Rebuy-Phase, unabhängig davon, ob man ausgeschieden ist. Jeder Spieler, der noch im Turnier ist, kann es einmal nehmen. Der Preis fliesst in den Preispool.',
   bounty: 'Bounty (Kopfgeld): Ein Teil jedes Einsatzes und Rebuys ist ein Kopfgeld. Wer einen Spieler rauswirft, erhält dessen Bounty sofort gutgeschrieben. Der Sieger erhält zusätzlich seinen eigenen Bounty. Progressiv (PKO): Der Rauswerfer erhält die Hälfte des Kopfgelds bar, die andere Hälfte kommt auf sein eigenes Kopfgeld. Wer viele rauswirft, ist also mehr wert. Bei einem Rebuy startet das Kopfgeld wieder beim Start-Bounty. Standard ist 1/4 des Einsatzes; ein eigener Betrag ist möglich. Wird der Betrag im laufenden Turnier geändert, gilt er für alle Einsätze, solange noch niemand ausgeschieden ist, danach nur für neue Einsätze. Knockouts ohne erfassten Spieler: Bounty geht in den Preispool. Der Rest des Einsatzes bildet den Preispool für die Plätze.',
@@ -2968,7 +2972,7 @@ const A = {
     } catch (e) { console.error(e); alert('Bild-Export fehlgeschlagen: ' + e.message); }
   },
   async exportJson() {
-    const txt = JSON.stringify({ app: 'pokerrunde', format: 1, exported: new Date().toISOString(), settings: { backupDays: backupDays() }, data: D });
+    const txt = JSON.stringify({ app: 'pokerrunde', format: 1, exported: new Date().toISOString(), settings: { backupDays: backupDays(), wake: !!META.wake }, data: D });
     const ok = await shareOrDownload(txt, `pokerrunde-backup-${today()}.json`, 'application/json');
     if (ok) { META.lastBackup = Date.now(); saveMeta(); render(); toast('Backup erstellt'); }
   },
@@ -2998,7 +3002,11 @@ $('importFile').addEventListener('change', async ev => {
     const neu = { members: d.members, groups: d.groups, sessions: d.sessions };
     await Storage.set('data', neu); // erst speichern, dann übernehmen
     D = neu;
-    if (j.settings && BACKUP_OPTS.includes(j.settings.backupDays)) { META.backupDays = j.settings.backupDays; saveMeta(); }
+    if (j.settings) {
+      if (BACKUP_OPTS.includes(j.settings.backupDays)) META.backupDays = j.settings.backupDays;
+      if (typeof j.settings.wake === 'boolean') META.wake = j.settings.wake;
+      saveMeta();
+    }
     setTab('data'); toast('Backup importiert');
   } catch (e) { alert('Import fehlgeschlagen: ' + e.message); }
 });
@@ -3116,6 +3124,7 @@ document.addEventListener('change', ev => {
     updateChipSum(g); save(); return;
   }
   if (el.dataset.f === 'bkDays') { META.backupDays = Number(el.value); saveMeta(); toast(META.backupDays ? `Erinnerung alle ${META.backupDays} Tage` : 'Keine Erinnerung'); return; }
+  if (el.dataset.f === 'wakeOn') { META.wake = el.checked; saveMeta(); toast(META.wake ? 'Bildschirm bleibt während eines Abends aktiv' : 'Bildschirm schaltet normal aus'); return; }
   if (el.dataset.f !== 'until') return;
   cur().until = ev.target.value ? Number(ev.target.value) : null;
   render();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pokerrunde-v34';
+const CACHE_NAME = 'pokerrunde-v35';
 const NET_WAIT = 4000;
 const CORE = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
