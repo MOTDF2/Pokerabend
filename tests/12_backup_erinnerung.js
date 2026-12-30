@@ -24,7 +24,7 @@ const fs = require('fs');
   eq('Nach Neustart', await p.inputValue(sel), '60');
   await p.evaluate(() => Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true }));
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('[data-a=exportJson]')]), f = S + '/b12.json'; await dl.saveAs(f);
-  const j = JSON.parse(fs.readFileSync(f, 'utf8')); eq('Im Backup', j.settings, { backupDays: 60 });
+  const j = JSON.parse(fs.readFileSync(f, 'utf8')); eq('Im Backup', j.settings, { backupDays: 60, wake: false });
   await p.click('.tab[data-t=data]'); await p.selectOption(sel, '365');
   await p.setInputFiles('#importFile', f); await p.waitForTimeout(300); eq('Nach Import', await p.inputValue(sel), '60');
   delete j.settings; fs.writeFileSync(f, JSON.stringify(j)); await p.selectOption(sel, '180');
