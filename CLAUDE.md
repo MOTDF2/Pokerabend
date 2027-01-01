@@ -25,8 +25,8 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 | `tests/` | Browser-Tests (Playwright) und `run.sh`, werden von der App nicht verwendet |
 
 ## Pflicht bei jeder Änderung
-1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 35 → nächste 36).
-2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v35` → `pokerrunde-v36`).
+1. `APP_VERSION` in `index.html` erhöhen: ganze Zahl, gleich wie die Nummer im Cache-Namen (aktuell 36 → nächste 37).
+2. `CACHE_NAME` in `sw.js` erhöhen (aktuell `pokerrunde-v36` → `pokerrunde-v37`).
 3. `bash tests/run.sh` ausführen: prüft die Syntax des Inline-JavaScripts (`node --check`) und lässt alle Browser-Tests laufen. Alle müssen «ok» sein.
 4. Neue oder geänderte Abläufe im Browser durchspielen und dafür einen Test in `tests/` ergänzen oder anpassen. Was nicht getestet werden konnte, offen sagen.
    - Ein Test ist eine Datei `tests/NN_name.js` (Playwright, iPhone 13, lädt `index.html` per `file://`), erste Zeile `// Test: …`, und gibt am Ende `Fehler: []` aus (Seitenfehler und eigene Prüfungen). Ausgabeordner (Screenshots, PDFs) als 1. Argument.
@@ -51,16 +51,17 @@ Private Offline-App (PWA) für Cash-Game-Pokerrunden. Läuft als Homescreen-App 
 - `chipCount`: `{ blau: n, rot: n, … }`, nur gesetzt, wenn der Endbetrag per Chipzählung erfasst wurde (zum Wiederherstellen beim Bearbeiten).
 - `endDraft` (Abend, optional): angefangene Endbeträge am offenen Abend (`keepDraft`), beim Abschluss gelöscht. `clock.add`: Korrektur in ms durch −1/+1 min, nur für den laufenden Abschnitt.
 - `META.endMode`: `'amt'` oder `'chips'`, zuletzt gewählte Erfassungsart für Endbeträge.
-- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` `{ type: 'level', lv }` und `{ type: 'break', lv, min }` (Pause nach Level lv+1), `{ type: 'addon', memberId, amount }` (zählt zum Einsatz, nicht als Rebuy), `{ type: 'tables', txt }` (Platzwechsel, Tisch aufgelöst, Finaltisch)
+- Ereignisse: `{ id, t, type: 'buyin', memberId, amount }` oder `{ id, t, type: 'allin', memberId, won, opp, bust?, oppBust?, nocall? }`, im Turnier zusätzlich `{ type: 'bust', memberId, by? }` `{ type: 'level', lv }` und `{ type: 'break', lv, min }` (Pause nach Level lv+1), `{ type: 'addon', memberId, amount }` (zählt zum Einsatz, nicht als Rebuy), `{ type: 'tables', txt }` (Platzwechsel, Tisch aufgelöst, Finaltisch)
 - Abwärtskompatibilität ist Pflicht: Alte Backups müssen importierbar bleiben. Neue Felder sind optional und erhalten Standardwerte beim Laden und beim Backup-Import (`groupDefaults`, `normChips`).
 
 ## Fachregeln
 - Cash Game und Turnier. Netto = Endbetrag − Summe Buy-ins (im Turnier: Preisgeld − Einsätze). Kontrollsumme: Summe Endbeträge = Summe Buy-ins.
 - Ausgleich: minimale Überweisungen zwischen Spielern (`settleTx`, exakt bis 14 Spieler ohne genau passende Paare, darüber Näherung) (gilt, wenn Buy-ins nicht bar in eine Kasse bezahlt wurden).
-- All-in hat 4 Ausgänge: Gewonnen – Gegner raus / Gewonnen – Gegner noch Chips / Verloren – raus / Verloren – noch Chips.
+- All-in hat 5 Ausgänge: Gewonnen – Gegner raus / Gewonnen – Gegner noch Chips / Verloren – raus / Verloren – noch Chips / Niemand geht mit (`nocall: true`, ohne Gegner).
+- «Niemand geht mit» zählt zur Anzahl All-ins (`allins`, `allinNo`) und für Kamikaze, nicht für Quote, Glückspilz, Pechvogel, Duelle, Knockouts. Quote = `allinWins / called(p)`. Alte gewonnene All-ins ohne Gegner und ohne Feld `nocall` werden in `normSessions` beim Laden und Import zu `nocall: true`; neue gewonnene speichern immer `nocall` (false = Gegner nur nicht erfasst).
 - Knockout: Wer einen Gegner rauswirft, egal wer All-in ging. Nur mit erfasstem Gegner. Alte verlorene All-ins ohne `bust` zählen als Knockout, alte gewonnene ohne `oppBust` nicht.
 - Duelle (Nemesis, Lieblingsopfer, Direktduelle) zählen jedes All-in mit Gegner.
-- Glückspilz: beste All-in-Quote **über 50 %**; Pechvogel: schlechteste **unter 50 %**. Mindestens 2 All-ins pro Abend bzw. 5 in der Gruppenstatistik. Bei Gleichstand erhalten alle den Titel.
+- Glückspilz: beste All-in-Quote **über 50 %**; Pechvogel: schlechteste **unter 50 %**. Mindestens 2 All-ins mit Mitgeher pro Abend bzw. 5 in der Gruppenstatistik. Bei Gleichstand erhalten alle den Titel.
 - Titel des Abends: Haifisch (höchstes Netto), Comeback-König (höchstes Netto mit mind. 1 Rebuy), Bankautomat (meiste Rebuys), Kamikaze (meiste All-ins), Glückspilz, Pechvogel.
 - Titel der Gruppenstatistik: Haifisch (höchste Bilanz), Meiste Abende im Plus, Bankautomat (Rebuys/Abend), Kamikaze (All-ins/Abend), Glückspilz, Pechvogel, Knockout-König (meiste Knockouts), Mr. Konstant (kleinste Standardabweichung des Nettos, ab 3 Abenden). Titel erscheinen nur, wenn die Bedingung erfüllt ist; mit Stichtag gelten sie bis und mit Stichtag.
 - Pausen: Spielzeit steht still. Dauer, CHF/h, Zeit am Tisch und Zeit bis Rebuy ohne Pausen (`pausedMs`). Wiederöffnen eines Abends zählt die Zwischenzeit als Pause.
