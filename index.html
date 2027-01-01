@@ -185,7 +185,7 @@ table.wt td{white-space:normal}.wk .li:not(:has(.wnr)){display:block}table.wt td
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <script>
 'use strict';
-const APP_VERSION = '35';
+const APP_VERSION = '36';
 const BACKUP_OPTS = [30, 60, 90, 180, 365, 0], BACKUP_STD = 90; // Tage, 0 = keine Erinnerung
 const COL = ['#2563eb','#dc2626','#16a34a','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#ea580c'];
 
@@ -250,6 +250,9 @@ const fTime = t => new Date(t).toLocaleTimeString('de-CH', { hour: '2-digit', mi
 const fDur = ms => { const m = Math.max(0, Math.round(ms / 60000)), h = Math.floor(m / 60); return h ? `${h} h ${pad(m % 60)} min` : `${m} min`; };
 const pctS = r => (r < 0 ? '−' : '') + Math.abs(Math.round(r * 100)) + ' %';
 const pct = (a, b) => b ? Math.round(a / b * 100) + ' %' : '–';
+// All-ins: allins = alle, allinNo = niemand geht mit, Quote nur aus den übrigen
+const called = p => p.allins - p.allinNo;
+const aiTxt = p => [called(p) ? `${p.allinWins}/${called(p)}` : '', p.allinNo ? `${p.allinNo} ohne Mitgeher` : ''].filter(Boolean).join(' · ');
 const byName = (a, b) => a.name.localeCompare(b.name, 'de');
 const mName = id => (D.members.find(m => m.id === id) || { name: '?' }).name;
 const isArch = id => !!(D.members.find(m => m.id === id) || {}).archived;
@@ -360,7 +363,8 @@ function tourNorm(t) {
   t.tables = Object.assign(d.tables, t.tables || {});
   return t;
 }
-const normSessions = (list = D.sessions) => list.forEach(s => { if (isTour(s) && s.tour) { tourNorm(s.tour); if (!s.tour.clock && s.status === 'open') s.tour.clock = { t: Date.now(), brk: false }; } });
+// Gewonnene All-ins ohne Gegner aus Versionen vor 36 (ohne Feld nocall) gelten als «Niemand geht mit»
+const normSessions = (list = D.sessions) => list.forEach(s => { s.events.forEach(e => { if (e.type === 'allin' && e.won && !e.opp && e.nocall == null) e.nocall = true; }); if (isTour(s) && s.tour) { tourNorm(s.tour); if (!s.tour.clock && s.status === 'open') s.tour.clock = { t: Date.now(), brk: false }; } });
 
 /* ---------- Blind-Timer ---------- */
 // Wandzeit, zu der ab a die Spielzeit ms abgelaufen ist (Pausen stehen still)
@@ -805,7 +809,7 @@ function tourLiveHtml(s) {
   const pCard = pl => {
     const p = st.map[pl.memberId];
     return `<div class="card pc"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}${tablesOn(s) && pl.seat ? ` <span class="badge">Sitz ${pl.seat}</span>` : ''}${pl.joined && !s.noTime ? ` <span class="badge">ab ${fTime(pl.joined)}</span>` : ''}</div>
-      <div class="mu">${p.buys.length}×${p.addon ? ' + Add-on' : ''} · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO${B && bc.cash[p.id] ? ` (${NF.format(bc.cash[p.id] / 100)})` : ''}` : ''}${isPko(s) ? ` · Kopfgeld ${NF.format(bc.head[p.id] / 100)}` : ''}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
+      <div class="mu">${p.buys.length}×${p.addon ? ' + Add-on' : ''} · ${NF.format(p.buy / 100)}${ko[p.id] ? ` · ${ko[p.id]} KO${B && bc.cash[p.id] ? ` (${NF.format(bc.cash[p.id] / 100)})` : ''}` : ''}${isPko(s) ? ` · Kopfgeld ${NF.format(bc.head[p.id] / 100)}` : ''}${p.allins ? ` · All-in ${aiTxt(p)}` : ''}</div></div>
       ${act.length > 1 ? `<button class="sbtn neg" data-a="bust" data-m="${p.id}">Raus</button><button class="sbtn warn" data-a="allin" data-m="${p.id}">All-in</button>` : ''}
       <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
   };
@@ -870,12 +874,12 @@ const isPaused = s => !!(s.pauses && s.pauses.some(p => !p.to));
 function sessStats(s) {
   const end = s.end || Date.now();
   const map = {};
-  s.players.forEach(p => map[p.memberId] = { id: p.memberId, buys: [], buy: 0, rebuys: 0, addon: 0, bounty: p.bounty || 0, allins: 0, allinWins: 0, end: p.end ?? null, left: p.left || null, joined: p.joined || null, net: null, hours: 0, ttr: null });
+  s.players.forEach(p => map[p.memberId] = { id: p.memberId, buys: [], buy: 0, rebuys: 0, addon: 0, bounty: p.bounty || 0, allins: 0, allinNo: 0, allinWins: 0, end: p.end ?? null, left: p.left || null, joined: p.joined || null, net: null, hours: 0, ttr: null });
   s.events.slice().sort((a, b) => a.t - b.t).forEach(e => {
     const p = map[e.memberId]; if (!p) return;
     if (e.type === 'buyin') { p.buys.push(e.t); p.buy += e.amount; }
     else if (e.type === 'addon') { p.buy += e.amount; p.addon++; }
-    else if (e.type === 'allin') { p.allins++; if (e.won) p.allinWins++; }
+    else if (e.type === 'allin') { p.allins++; if (e.nocall) p.allinNo++; else if (e.won) p.allinWins++; }
   });
   const arr = Object.values(map);
   arr.forEach(p => {
@@ -950,17 +954,17 @@ function titleRow(icon, name, winners, val) {
 
 function nightTitlesData(st) {
   const P = st.players.filter(p => p.net != null);
-  const q = p => p.allinWins / p.allins;
-  const ai2 = P.filter(p => p.allins >= 2);
+  const q = p => p.allinWins / called(p);
+  const ai2 = P.filter(p => called(p) >= 2);
   const lucky = best(ai2.filter(p => q(p) > 0.5), q, 1), unlucky = best(ai2.filter(p => q(p) < 0.5), q, -1);
   const r = [
     titleData('🦈', 'Haifisch', best(P.filter(p => p.net > 0), p => p.net, 1), p => sgn(p.net)),
     titleData('👑', 'Comeback-König', best(P.filter(p => p.net > 0 && p.rebuys > 0), p => p.net, 1), p => `${p.rebuys} Rebuy${p.rebuys > 1 ? 's' : ''}`),
     titleData('🏧', 'Bankautomat', best(P.filter(p => p.rebuys > 0), p => p.rebuys, 1), p => `${p.rebuys} Rebuy${p.rebuys > 1 ? 's' : ''}`),
     titleData('💥', 'Kamikaze', best(P.filter(p => p.allins > 0), p => p.allins, 1), p => `${p.allins} All-in${p.allins > 1 ? 's' : ''}`),
-    titleData('🍀', 'Glückspilz', lucky, p => pct(p.allinWins, p.allins))
+    titleData('🍀', 'Glückspilz', lucky, p => pct(p.allinWins, called(p)))
   ];
-  if (unlucky.length) r.push(titleData('🌧️', 'Pechvogel', unlucky, p => pct(p.allinWins, p.allins)));
+  if (unlucky.length) r.push(titleData('🌧️', 'Pechvogel', unlucky, p => pct(p.allinWins, called(p))));
   if (isTour(st.s)) {
     const ko = nightKo(st.s, st), paid = P.filter(p => p.prize > 0).length;
     const place = p => (st.s.players.find(x => x.memberId === p.id) || {}).place;
@@ -980,7 +984,7 @@ function groupStats(g, until, kind) {
 function statsOf(list) {
   const ss = list.slice().sort((a, b) => a.start - b.start);
   const P = {}, beats = {}, cum = {}, series = [];
-  const get = id => P[id] || (P[id] = { id, nights: 0, nets: [], total: 0, buy: 0, rebuys: 0, allins: 0, allinWins: 0, hours: 0, timedNet: 0, ttr: [], ko: 0, wins: 0, tours: 0, tWins: 0, itm: 0, bubble: 0, tPlaces: [] });
+  const get = id => P[id] || (P[id] = { id, nights: 0, nets: [], total: 0, buy: 0, rebuys: 0, allins: 0, allinNo: 0, allinWins: 0, hours: 0, timedNet: 0, ttr: [], ko: 0, wins: 0, tours: 0, tWins: 0, itm: 0, bubble: 0, tPlaces: [] });
   let durSum = 0, durN = 0, plSum = 0, potSum = 0;
   let tours = 0;
   const bump = (w, l) => { (beats[w] || (beats[w] = {}))[l] = ((beats[w] || {})[l] || 0) + 1; };
@@ -993,7 +997,7 @@ function statsOf(list) {
     st.players.forEach(p => {
       const q = get(p.id), net = p.net ?? 0;
       q.nights++; q.nets.push(net); q.total += net; q.buy += p.buy; q.rebuys += p.rebuys;
-      q.allins += p.allins; q.allinWins += p.allinWins;
+      q.allins += p.allins; q.allinNo += p.allinNo; q.allinWins += p.allinWins;
       if (!tr) { q.hours += p.hours; if (p.ttr != null) q.ttr.push(p.ttr); if (!s.noTime) q.timedNet += net; }
       if (net > 0) q.wins++;
       if (tr) {
@@ -1282,7 +1286,7 @@ function liveHtml(s) {
   act.forEach(pl => {
     const p = st.map[pl.memberId];
     h += `<div class="card pc"><div class="row"><div class="grow"><div class="ttl">${esc(mName(p.id))}${pl.joined && !s.noTime ? ` <span class="badge">ab ${fTime(pl.joined)}</span>` : ''}</div>
-      <div class="mu">${p.buys.length}× · ${NF.format(p.buy / 100)}${p.allins ? ` · All-in ${p.allinWins}/${p.allins}` : ''}</div></div>
+      <div class="mu">${p.buys.length}× · ${NF.format(p.buy / 100)}${p.allins ? ` · All-in ${aiTxt(p)}` : ''}</div></div>
       <button class="sbtn pri" data-a="buy" data-m="${p.id}" aria-label="${p.buys.length ? 'Rebuy' : 'Buy-in'}">+ ${buyLbl}</button>
       <button class="sbtn warn" data-a="allin" data-m="${p.id}">All-in</button>
       <button class="ibtn" data-a="pmenu" data-m="${p.id}" aria-label="Optionen">⋯</button></div></div>`;
@@ -1343,7 +1347,7 @@ function logHtml(s, collapsed) {
       h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · ${e.type === 'join' ? 'stösst dazu' : 'geht, ausbezahlt ' + chf(e.amount)}</span></div>`;
       return;
     }
-    const t = e.type === 'buyin' ? `${isTour(s) ? (s.events.find(x => x.type === 'buyin' && x.memberId === e.memberId) !== e ? 'Rebuy' : 'Einsatz') : 'Buy-in'} ${chf(e.amount)}` : `All-in ${e.won ? 'gewonnen' : e.bust === false ? 'verloren, noch Chips' : 'verloren, raus'}${e.opp ? ` gegen ${esc(mName(e.opp))}` : ''}${e.won && e.oppBust ? ', Gegner raus' : ''}`;
+    const t = e.type === 'buyin' ? `${isTour(s) ? (s.events.find(x => x.type === 'buyin' && x.memberId === e.memberId) !== e ? 'Rebuy' : 'Einsatz') : 'Buy-in'} ${chf(e.amount)}` : `All-in ${e.nocall ? 'ohne Mitgeher' : e.won ? 'gewonnen' : e.bust === false ? 'verloren, noch Chips' : 'verloren, raus'}${e.opp ? ` gegen ${esc(mName(e.opp))}` : ''}${e.won && e.oppBust ? ', Gegner raus' : ''}`;
     h += `<div class="li"><span class="mu num">${tm(e.t)}</span><span class="grow"><b>${esc(mName(e.memberId))}</b> · ${t}</span>${del(e)}</div>`;
   });
   h += `</div>`;
@@ -1367,9 +1371,9 @@ function resultHtml(s) {
   h += `</div>`;
   const tt = nightTitles(st);
   if (tt) h += `<h3>Titel des Abends<button class="ib" data-a="titleInfo" data-k="night" aria-label="Erklärung">ⓘ</button></h3><div class="card list">${tt}</div>`;
-  h += `<h3>Details</h3><div class="card tw"><table><tr><th>Spieler</th><th>Rebuys</th><th>All-ins</th><th>All-in Win</th><th>gewonnen</th><th>CHF/h</th><th>bis Rebuy</th></tr>`;
+  h += `<h3>Details</h3><div class="card tw"><table><tr><th>Spieler</th><th>Rebuys</th><th>All-ins</th><th>ohne Mitgeher</th><th>All-in Win</th><th>gewonnen</th><th>CHF/h</th><th>bis Rebuy</th></tr>`;
   P.forEach(p => {
-    h += `<tr><td>${esc(mName(p.id))}</td><td>${p.rebuys}</td><td>${p.allins}</td><td>${p.allinWins}</td><td>${pct(p.allinWins, p.allins)}</td><td class="${cls(p.net)}">${p.net != null && p.hours > 0 ? sgn(Math.round(p.net / p.hours)) : '–'}</td><td>${p.ttr ? fDur(p.ttr) : '–'}</td></tr>`;
+    h += `<tr><td>${esc(mName(p.id))}</td><td>${p.rebuys}</td><td>${p.allins}</td><td>${p.allinNo}</td><td>${p.allinWins}</td><td>${pct(p.allinWins, called(p))}</td><td class="${cls(p.net)}">${p.net != null && p.hours > 0 ? sgn(Math.round(p.net / p.hours)) : '–'}</td><td>${p.ttr ? fDur(p.ttr) : '–'}</td></tr>`;
   });
   h += `</table></div>`;
   h += `<button class="btn pri block big" data-a="shareImg">🖼️ Als Bild teilen (WhatsApp)</button>`;
@@ -1411,7 +1415,7 @@ function statsHtml(g, c) {
       <td>${pct(q.wins, q.nights)}</td><td>${q.roi == null ? '–' : pctS(q.roi)}</td><td class="${cls(q.perH)}">${q.perH == null ? '–' : sgn(Math.round(q.perH))}</td>
       <td>${q.sd == null ? '–' : NF.format(q.sd / 100)}</td><td class="pos">${q.max > 0 ? sgn(q.max) : '–'}</td><td class="neg">${q.min < 0 ? sgn(q.min) : '–'}</td>
       <td class="${q.streak ? (q.streak.sg > 0 ? 'pos' : 'neg') : ''}">${q.streak ? q.streak.n + '× ' + (q.streak.sg > 0 ? 'Plus' : 'Minus') : '–'}</td>
-      <td>${(Math.round(q.rebuys / q.nights * 10) / 10).toLocaleString('de-CH')}</td><td>${pct(q.allinWins, q.allins)}${q.allins ? ` <span class="mu">(${q.allins})</span>` : ''}</td><td>${q.ttrAvg ? fDur(q.ttrAvg) : '–'}</td></tr>`;
+      <td>${(Math.round(q.rebuys / q.nights * 10) / 10).toLocaleString('de-CH')}</td><td>${pct(q.allinWins, called(q))}${called(q) ? ` <span class="mu">(${called(q)})</span>` : ''}</td><td>${q.ttrAvg ? fDur(q.ttrAvg) : '–'}</td></tr>`;
   });
   h += `</table></div>`;
 
@@ -1464,6 +1468,7 @@ const HELP = {
   times: 'Liegen Einträge ausserhalb der neuen Zeit, werden sie anteilig verschoben. Alle Statistiken rechnen danach mit den neuen Zeiten.',
   noDelete: 'Mitglied ist in Abenden erfasst und kann nicht gelöscht werden. Archivieren blendet es in allen Auswahlen aus, die Statistik bleibt.',
   bust: 'Raus = keine Chips mehr. Wer jemanden rauswirft, erhält einen Knockout, egal wer All-in ging. Noch Chips = der Verlierer hatte mehr Chips und bleibt im Spiel. Für die Duell-Statistik zählt jedes gewonnene oder verlorene All-in. «Gegner raus» braucht einen gewählten Gegner.',
+  nocall: 'Alle anderen steigen aus, es werden keine Karten verglichen. Zählt als All-in (Kamikaze), aber nicht für All-in-Quote, Glückspilz, Pechvogel, Duelle und Knockouts. Gewonnene All-ins ohne Gegner aus früheren Versionen gelten ebenfalls so.',
   pause: 'Während der Pause steht die Spielzeit still. Dauer, CHF/h, Zeit am Tisch und Zeit bis Rebuy werden ohne Pausen gerechnet. Buy-ins und All-ins können trotzdem erfasst werden.',
   update: 'Neue Versionen erscheinen beim nächsten Öffnen der App. Nach einem Upload auf GitHub kann es einige Minuten dauern, bis GitHub die neue Version ausliefert. «Nach Update suchen» prüft sofort und lädt die neue Version. Die Daten bleiben dabei erhalten.',
   chips: 'Startchips pro Spieler: Farbe (Chip antippen), Wert und Anzahl. Es gibt 5 Farben, jede kann nur einmal vergeben werden. Die Summe pro Spieler sollte dem Buy-in entsprechen. Ändert sich ein Wert, werden die Chips nach Wert sortiert. Ein neuer Abend übernimmt die aktuelle Einstellung, spätere Änderungen betreffen ihn nicht.',
@@ -1500,8 +1505,8 @@ const TITLE_INFO = {
     ['👑', 'Comeback-König', 'Höchster Gewinn unter den Spielern, die mindestens einen Rebuy gebraucht haben.'],
     ['🏧', 'Bankautomat', 'Meiste Rebuys des Abends.'],
     ['💥', 'Kamikaze', 'Meiste All-ins des Abends.'],
-    ['🍀', 'Glückspilz', 'Beste All-in-Quote (Anteil gewonnener All-ins), über 50 %. Erst ab 2 All-ins.'],
-    ['🌧️', 'Pechvogel', 'Schlechteste All-in-Quote, unter 50 %. Erst ab 2 All-ins.'],
+    ['🍀', 'Glückspilz', 'Beste All-in-Quote (Anteil gewonnener All-ins), über 50 %. Erst ab 2 All-ins, bei denen jemand mitgeht.'],
+    ['🌧️', 'Pechvogel', 'Schlechteste All-in-Quote, unter 50 %. Erst ab 2 All-ins, bei denen jemand mitgeht.'],
     ['🎯', 'Knockout-König', 'Nur Turnier: meiste Knockouts im Turnier.'],
     ['🫧', 'Bubble', 'Nur Turnier: Platz direkt hinter den bezahlten Plätzen, knapp am Preisgeld vorbei.']
   ],
@@ -1510,8 +1515,8 @@ const TITLE_INFO = {
     ['🏆', 'Meiste Abende im Plus', 'Am häufigsten mit Gewinn nach Hause gegangen.'],
     ['🏧', 'Bankautomat', 'Meiste Rebuys pro Abend im Durchschnitt.'],
     ['💥', 'Kamikaze', 'Meiste All-ins pro Abend im Durchschnitt.'],
-    ['🍀', 'Glückspilz', 'Beste All-in-Quote über alle Abende, über 50 %. Erst ab 5 All-ins.'],
-    ['🌧️', 'Pechvogel', 'Schlechteste All-in-Quote über alle Abende, unter 50 %. Erst ab 5 All-ins.'],
+    ['🍀', 'Glückspilz', 'Beste All-in-Quote über alle Abende, über 50 %. Erst ab 5 All-ins, bei denen jemand mitgeht.'],
+    ['🌧️', 'Pechvogel', 'Schlechteste All-in-Quote über alle Abende, unter 50 %. Erst ab 5 All-ins, bei denen jemand mitgeht.'],
     ['🎯', 'Knockout-König', 'Meiste Knockouts: Ein Gegner ist in einem All-in-Duell gegen diesen Spieler ausgeschieden, egal wer All-in ging. Zählt nur, wenn der Gegner erfasst wurde.'],
     ['🧊', 'Mr. Konstant', 'Kleinste Schwankung der Ergebnisse (Standardabweichung des Nettos pro Abend). Erst ab 3 Abenden.'],
     ['🏅', 'Turnier-König', 'Nur mit Turnieren: meiste Turniersiege.'],
@@ -1521,17 +1526,17 @@ const TITLE_INFO = {
 };
 
 function groupTitlesData(X) {
-  const A = X.arr, qa = q => q.allinWins / q.allins, r1 = v => (Math.round(v * 10) / 10).toLocaleString('de-CH');
-  const a5 = A.filter(q => q.allins >= 5);
+  const A = X.arr, qa = q => q.allinWins / called(q), r1 = v => (Math.round(v * 10) / 10).toLocaleString('de-CH');
+  const a5 = A.filter(q => called(q) >= 5);
   const lk = best(a5.filter(q => qa(q) > 0.5), qa, 1), ul = best(a5.filter(q => qa(q) < 0.5), qa, -1);
   const r = [
     titleData('🦈', 'Haifisch (höchste Bilanz)', best(A.filter(q => q.total > 0), q => q.total, 1), q => sgn(q.total)),
     titleData('🏆', 'Meiste Abende im Plus', best(A.filter(q => q.wins > 0), q => q.wins, 1), q => q.wins + '×'),
     titleData('🏧', 'Bankautomat (Rebuys/Abend)', best(A.filter(q => q.rebuys > 0), q => q.rebuys / q.nights, 1), q => r1(q.rebuys / q.nights)),
     titleData('💥', 'Kamikaze (All-ins/Abend)', best(A.filter(q => q.allins > 0), q => q.allins / q.nights, 1), q => r1(q.allins / q.nights)),
-    titleData('🍀', 'Glückspilz (ab 5 All-ins)', lk, q => pct(q.allinWins, q.allins))
+    titleData('🍀', 'Glückspilz (ab 5 All-ins)', lk, q => pct(q.allinWins, called(q)))
   ];
-  if (ul.length) r.push(titleData('🌧️', 'Pechvogel (ab 5 All-ins)', ul, q => pct(q.allinWins, q.allins)));
+  if (ul.length) r.push(titleData('🌧️', 'Pechvogel (ab 5 All-ins)', ul, q => pct(q.allinWins, called(q))));
   r.push(titleData('🎯', 'Knockout-König', best(A.filter(q => q.ko > 0), q => q.ko, 1), q => q.ko + ' KOs'));
   r.push(titleData('🧊', 'Mr. Konstant (ab 3 Abenden)', best(A.filter(q => q.sd != null && q.nights >= 3), q => q.sd, -1), q => '± ' + NF.format(q.sd / 100)));
   r.push(titleData('🏅', 'Turnier-König', best(A.filter(q => q.tWins > 0), q => q.tWins, 1), q => q.tWins + (q.tWins > 1 ? ' Siege' : ' Sieg')));
@@ -1712,7 +1717,7 @@ function playerHtml(c) {
   const r1 = v => (Math.round(v * 10) / 10).toLocaleString('de-CH');
   h += `<div class="tiles">${tile('Abende', q.nights)}${tile('Bilanz', `<span class="${cls(q.total)}">${sgn(q.total)}</span>`)}${tile('Ø pro Abend', `<span class="${cls(q.avg)}">${sgn(Math.round(q.avg))}</span>`)}${tile('Abende im Plus', `${q.wins} (${pct(q.wins, q.nights)})`)}
     ${tile('ROI', q.roi == null ? '–' : pctS(q.roi))}${tile('CHF/h', q.perH == null ? '–' : `<span class="${cls(q.perH)}">${sgn(Math.round(q.perH))}</span>`)}
-    ${tile('All-ins gewonnen', q.allins ? `${q.allinWins}/${q.allins} (${pct(q.allinWins, q.allins)})` : '–')}${tile('Knockouts', q.ko)}${q.tours ? tile('Turniere · Siege', `${q.tours} · ${q.tWins}`) + tile('Im Geld (ITM)', `${q.itm} (${pct(q.itm, q.tours)})`) : ''}</div>`;
+    ${tile('All-ins gewonnen', called(q) ? `${q.allinWins}/${called(q)} (${pct(q.allinWins, called(q))})` : '–')}${q.allinNo ? tile('All-ins ohne Mitgeher', q.allinNo) : ''}${tile('Knockouts', q.ko)}${q.tours ? tile('Turniere · Siege', `${q.tours} · ${q.tWins}`) + tile('Im Geld (ITM)', `${q.itm} (${pct(q.itm, q.tours)})`) : ''}</div>`;
   // Verlauf
   if (q.nights >= 2) {
     const series = [];
@@ -1773,7 +1778,7 @@ function playerReport(id, gid) {
   const nights = X.ss.filter(s => s.players.some(p => p.memberId === id)).map(s => ({ s, p: sessStats(s).map[id] }));
   const tiles = [['Abende', String(q.nights)], ['Bilanz', sgn(q.total), q.total], ['Ø pro Abend', sgn(Math.round(q.avg)), q.avg], ['Abende im Plus', `${q.wins} (${pct(q.wins, q.nights)})`],
     ['ROI', q.roi == null ? '–' : pctS(q.roi), q.roi], ['CHF/h', q.perH == null ? '–' : sgn(Math.round(q.perH)), q.perH],
-    ['All-ins gewonnen', q.allins ? `${q.allinWins}/${q.allins} (${pct(q.allinWins, q.allins)})` : '–'], ['Knockouts', String(q.ko)]];
+    ['All-ins gewonnen', called(q) ? `${q.allinWins}/${called(q)} (${pct(q.allinWins, called(q))})` : '–'], ...(q.allinNo ? [['All-ins ohne Mitgeher', String(q.allinNo)]] : []), ['Knockouts', String(q.ko)]];
   if (q.tours) tiles.push(['Turniere · Siege', `${q.tours} · ${q.tWins}`], ['Im Geld (ITM)', `${q.itm} (${pct(q.itm, q.tours)})`]);
   const sk = streaks(X.ss)[id] || {}, hl = [];
   const bestN = nights.reduce((a, x) => !a || (x.p.net ?? 0) > (a.p.net ?? 0) ? x : a, null);
@@ -2123,7 +2128,7 @@ function groupPdfSection(d, g, until, kind, own) {
   d.table([{ h: 'Spieler', w: 115 }, { h: 'Abende', w: 45 }, { h: 'Bilanz', w: 62 }, { h: 'Ø/Abend', w: 58 }, { h: 'Siegquote', w: 58 }, { h: 'ROI', w: 45 }, { h: 'CHF/h', w: 52 }, { h: 'All-in %', w: 60 }],
     X.arr.map(q => [mName(q.id), String(q.nights), { t: sgn(q.total), bold: true, color: nc(q.total) }, { t: sgn(Math.round(q.avg)), color: nc(q.avg) },
       pct(q.wins, q.nights), q.roi == null ? '-' : pctS(q.roi), { t: q.perH == null ? '-' : sgn(Math.round(q.perH)), color: nc(q.perH) },
-      q.allins ? `${pct(q.allinWins, q.allins)} (${q.allins})` : '-']));
+      called(q) ? `${pct(q.allinWins, called(q))} (${called(q)})` : '-']));
   d.y -= 6;
   d.table([{ h: 'Spieler', w: 115 }, { h: 'Max +', w: 60 }, { h: 'Max -', w: 60 }, { h: 'Serie', w: 65 }, { h: 'Streuung', w: 58 }, { h: 'Rebuys/Abend', w: 72 }, { h: 'Ø bis Rebuy', w: 65 }],
     X.arr.map(q => [mName(q.id), { t: q.max > 0 ? sgn(q.max) : '-', color: q.max > 0 ? C_POS : C_TX }, { t: q.min < 0 ? sgn(q.min) : '-', color: q.min < 0 ? C_NEG : C_TX },
@@ -2212,10 +2217,10 @@ function sessionPdf(s) {
     tt.forEach(x => { d.need(16); d.text(54, d.y, x.name, { size: 10, bold: true }); d.text(180, d.y, x.who, { size: 10 }); d.text(545, d.y, x.val, { size: 10, align: 'right' }); d.y -= 16; });
   }
   d.heading('Details');
-  const cols = [{ h: 'Spieler', w: 110 }, { h: 'Rebuys', w: 50 }, { h: 'All-ins', w: 50 }, { h: 'All-in Win', w: 60 }, { h: 'gewonnen', w: 60 }];
-  if (!s.noTime && !tr) cols.push({ h: 'am Tisch', w: 60 }, { h: 'CHF/h', w: 50 }, { h: 'bis Rebuy', w: 55 });
+  const cols = [{ h: 'Spieler', w: 95 }, { h: 'Rebuys', w: 45 }, { h: 'All-ins', w: 42 }, { h: 'ohne Mitg.', w: 58 }, { h: 'All-in Win', w: 55 }, { h: 'gewonnen', w: 52 }];
+  if (!s.noTime && !tr) cols.push({ h: 'am Tisch', w: 50 }, { h: 'CHF/h', w: 47 }, { h: 'bis Rebuy', w: 51 });
   d.table(cols, P.map(p => {
-    const r = [mName(p.id), String(p.rebuys), String(p.allins), String(p.allinWins), pct(p.allinWins, p.allins)];
+    const r = [mName(p.id), String(p.rebuys), String(p.allins), String(p.allinNo), String(p.allinWins), pct(p.allinWins, called(p))];
     if (!s.noTime && !tr) r.push(p.hours > 0 ? fDur(p.hours * 3600000) : '-', { t: p.net != null && p.hours > 0 ? sgn(Math.round(p.net / p.hours)) : '-', color: nc(p.net) }, p.ttr ? fDur(p.ttr) : '-');
     return r;
   }));
@@ -2366,10 +2371,10 @@ const A = {
     const g = G(cur().id);
     const ss = D.sessions.filter(s => s.groupId === g.id && s.status === 'closed').sort((a, b) => a.start - b.start);
     if (!ss.length) return toast('Keine abgeschlossenen Abende.');
-    const rows = [['Datum', 'Standort', 'Spieler', 'Buy-ins', 'Rebuys', 'Buy-in Total CHF', 'Endbetrag CHF', 'Netto CHF', 'All-ins', 'All-ins gewonnen', 'Dauer h', 'Spielart', 'Platz']];
+    const rows = [['Datum', 'Standort', 'Spieler', 'Buy-ins', 'Rebuys', 'Buy-in Total CHF', 'Endbetrag CHF', 'Netto CHF', 'All-ins', 'All-ins gewonnen', 'Dauer h', 'Spielart', 'Platz', 'All-ins ohne Mitgeher']];
     ss.forEach(s => {
       const st = sessStats(s);
-      st.players.forEach(p => rows.push([new Date(s.start).toLocaleDateString('de-CH'), s.location || '', mName(p.id), p.buys.length, p.rebuys, (p.buy / 100).toFixed(2), p.end == null ? '' : (p.end / 100).toFixed(2), p.net == null ? '' : (p.net / 100).toFixed(2), p.allins, p.allinWins, st.dur == null ? '' : (st.dur / 3600000).toFixed(2), isTour(s) ? 'Turnier' : 'Cash Game', isTour(s) ? ((s.players.find(x => x.memberId === p.id) || {}).place || '') : '']));
+      st.players.forEach(p => rows.push([new Date(s.start).toLocaleDateString('de-CH'), s.location || '', mName(p.id), p.buys.length, p.rebuys, (p.buy / 100).toFixed(2), p.end == null ? '' : (p.end / 100).toFixed(2), p.net == null ? '' : (p.net / 100).toFixed(2), p.allins, p.allinWins, st.dur == null ? '' : (st.dur / 3600000).toFixed(2), isTour(s) ? 'Turnier' : 'Cash Game', isTour(s) ? ((s.players.find(x => x.memberId === p.id) || {}).place || '') : '', p.allinNo]));
     });
     const csv = '﻿' + rows.map(r => r.map(csvCell).join(';')).join('\r\n');
     shareOrDownload(csv, `pokerrunde-${g.name.replace(/[^\wäöüÄÖÜ-]+/g, '_')}-${today()}.csv`, 'text/csv');
@@ -2543,14 +2548,16 @@ const A = {
     const others = s.players.filter(p => !p.left && !p.out && tb.f(p)).map(p => p.memberId).filter(id => id !== m);
     modal(`<h2>All-in: ${esc(mName(m))}</h2><div class="lbl">Gegen wen?${tb.txt} (optional, für Duell-Statistik)</div>${chipsHtml(others, new Set(), 'chip1')}
       <div class="mbtns"><button class="btn bwin big" data-a="allinSave" data-won="1" data-bust="1">Gewonnen – Gegner raus</button><button class="btn bwin2 big" data-a="allinSave" data-won="1" data-bust="0">Gewonnen – Gegner noch Chips</button></div>
-      <div class="mbtns" style="margin-top:8px"><button class="btn blose big" data-a="allinSave" data-won="0" data-bust="1">Verloren – raus</button><button class="btn warn big" data-a="allinSave" data-won="0" data-bust="0">Verloren – noch Chips</button></div></div>
-      <div class="mu" style="margin:8px 2px 0">Raus oder noch Chips?${ib('bust')}</div>
+      <div class="mbtns" style="margin-top:8px"><button class="btn blose big" data-a="allinSave" data-won="0" data-bust="1">Verloren – raus</button><button class="btn warn big" data-a="allinSave" data-won="0" data-bust="0">Verloren – noch Chips</button></div>
+      <button class="btn block" data-a="allinSave" data-won="1" data-bust="0" data-nocall="1">Niemand geht mit</button>
+      <div class="mu" style="margin:8px 2px 0">Raus oder noch Chips?${ib('bust')} · Niemand geht mit?${ib('nocall')}</div>
       <button class="btn block" data-a="modalClose">Abbrechen</button>`);
   },
   allinSave(el) {
-    const s = S(cur().id), g = G(s.groupId), won = el.dataset.won === '1', m = M.m, bust = el.dataset.bust === '1';
+    const s = S(cur().id), g = G(s.groupId), won = el.dataset.won === '1', m = M.m, bust = el.dataset.bust === '1', nocall = el.dataset.nocall === '1';
     if (won && bust && !M.opp) return toast('Bitte oben den Gegner wählen, der raus ist.');
-    const ev = { id: uid(), t: Date.now(), type: 'allin', memberId: m, won, opp: M.opp || null };
+    const ev = { id: uid(), t: Date.now(), type: 'allin', memberId: m, won, opp: nocall ? null : M.opp || null };
+    if (won) ev.nocall = nocall; // false auch ohne Gegner: Gegner nur nicht erfasst
     if (won) ev.oppBust = bust; else ev.bust = bust;
     s.events.push(ev);
     if (isTour(s)) {
@@ -2558,13 +2565,13 @@ const A = {
       if (pl) pl.out = ev.t;
       save(); closeModal(); render();
       if (pl) bustToast(s, v, () => { pl.out = null; s.events = s.events.filter(x => x !== ev); });
-      else toast(`${mName(m)}: All-in ${won ? 'gewonnen' : 'verloren, noch Chips'}`);
+      else toast(`${mName(m)}: All-in ${nocall ? 'ohne Mitgeher' : won ? 'gewonnen' : 'verloren, noch Chips'}`);
       return;
     }
     save(); closeModal(); render();
     const o = ev.opp;
     if (won && bust) toast(`${mName(m)} gewinnt, ${mName(o)} ist raus`, `+ Rebuy ${mName(o)}`, () => { addBuy(s, o, g.buyIn); save(); render(); toast(`${mName(o)}: Rebuy ${chf(g.buyIn)}`); });
-    else if (won) toast(`${mName(m)}: All-in gewonnen`);
+    else if (won) toast(`${mName(m)}: All-in ${nocall ? 'ohne Mitgeher' : 'gewonnen'}`);
     else if (!ev.bust) toast(`${mName(m)}: All-in verloren, noch Chips`);
     else toast(`${mName(m)}: All-in verloren, raus`, '+ Rebuy', () => { addBuy(s, m, g.buyIn); save(); render(); toast(`${mName(m)}: Rebuy ${chf(g.buyIn)}`); });
   },
